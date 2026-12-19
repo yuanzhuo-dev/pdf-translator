@@ -1,0 +1,119 @@
+% !TEX root = paper.tex
+
+\section{安全地处理不安全代码} \label{sec:unsafe}
+
+不安全代码常常是希望为其 Rust 程序获得强保证的用户的一个难点，因为它有可能破坏 Rust 著名的内存安全保证。特别是，Rust 语言保证不使用 \texttt{unsafe} 代码的程序必须无条件地是内存安全的；然而，当使用 \texttt{unsafe} 代码时，程序变为 \emph{有条件地内存安全}；即，程序只有在使用 \texttt{unsafe} 时遵守某些规则才是内存安全的。
+
+Verus 支持少量以这种方式有条件地保证内存安全的可信原语。对于这些情况，其正确性条件被编码为 Verus 规约。因此，只要 \verus 的 SMT 验证证明代码满足这些契约，用户就可以确信其代码确实内存安全（此外还有 \verus 的其他保证）。
+
+作为一个简单的例子，考虑对向量进行索引的操作：这是所有软件中最常见的操作之一，但也是最容易引发内存安全违规的操作之一。在 Rust 中，对向量进行索引时总会执行边界检查；它是内存安全的，因为它总是会 panic，而不是越界访问内存。另一方面，Rust 的 \verb`get_unchecked` 不执行任何边界检查，因此它是一个 \verb`unsafe` 函数。也就是说，\verb`get_unchecked` 是有条件内存安全的，因为只有当用户以有效索引调用该函数时它才是安全的。
+
+我们可以将此条件写为一个 \verus 规约，并提供 \verb`get_unchecked` 作为一个可信的原语函数：
+
+\begin{center}
+\begin{lstlisting}[language=Verus,style=VerusLineNos]
+fn safe_get_unchecked<V>(v: &Vec<V>, i: usize) -> &V {
+    requires 0 <= i && i < v.len()
+    ...
+}
+\end{lstlisting}
+\end{center}
+
+在接下来的几节中，我们将看到一些更高级的示例。
+
+\section{使用线性幽灵类型的安全指针操作} \label{sec:linear-ghost}
+
+\subsection{基于线性幽灵权限的低层指针操作}\label{sec:ghost:perms}
+
+虽然 Rust 的引用类型和借用规则为许多用例提供了内存安全的框架，但它们有时表达力不足，可能需要 \emph{原始指针}。例如，双向链表中的每个节点可能被两个邻居指向，这违反了 Rust 的唯一所有权原则。原始指针是规避这一问题的一种方式，尽管在 Rust 中解引用原始指针需要 \verb`unsafe` 代码。\verus 支持原始（堆）指针。这种支持最显著的一点是，为了提供确保内存安全的规约，我们需要使用线性幽灵状态。
+
+具体而言，\verus %utilizes its support to track ownership of \verb`proof`-mode objects. 引入了一个核心原语 \verb`PPtr<T>`（“权限指针”），作为原始堆指针的零成本替代方案，并引入了一个关联类型 \verb`PermData<T>`（“权限加数据”），该类型将在 \verb`proof` 模式下使用，即它们是上一节讨论的线性幽灵对象。对 \verb`PPtr<T>` API 的调用需要拥有此幽灵权限对象才能解引用该指针，从而防止数据竞态以及其他在 Rust 内存模型中被视为未定义行为的访问形式。
+
+然而，\verb`PermData<T>` 对象并不“仅仅”具有维护内存安全的作用；它还追踪指针背后的数据。以这种方式追踪权限和数据，使我们能够以类似于分离逻辑的风格编写证明。具体而言，权限对象有两个字段。第一个字段 \verb`perm.view().pptr` 表示该权限对象所对应的指针，第二个字段 \verb`perm.view().value` 给出指针背后的数据。value 字段是一个 \verb`Option<T>`，其中值为 \verb`Some(v)` 表示内存存储 \verb`v`，值为 \verb`None` 表示内存未初始化。（不应将此与一个 \verb`exec` 模式的 \verb`Option<T>` 的 \emph{运行时表示} 混淆，其中 \verb`None` 是合法的、已初始化的值。）
+
+\autoref{fig:pptr:api} 展示了 \verb`PPtr` API 中的两个关键函数：一个通过指针写入的函数（\verb`write`）和一个通过指针读取的函数（\verb`read`）。这两个函数都要求权限确实与被解引用的指针相关联~\clref{clnum:pptr:write:requiresid}~\clref{clnum:pptr:read:requiresid}，并且 \verb`read` 要求被读取的内存处于已初始化状态~\clref{clnum:pptr:read:requiresinit}。同时，\verb`write` 的后置条件~\clref{clnum:pptr:write:ensuresvalue} 表明更新后的权限对象包含所写入的值，而 \verb`read` 的后置条件~\clref{clnum:pptr:read:ensuresvalue} 表明返回的值是通过权限追踪的值。\autoref{fig:pptr:ex} 说明了 \verb`write` 和 \verb`read` 的用法，以及分配与释放，展示了权限 \verb`value` 如何被更新。
+
+至关重要的是，模式为 \verb`proof` 的对象 \verb`PermData<T>` 遵守 Rust 的所有权规则。例如，\autoref{fig:pptr} 展示了这如何防止释放后使用错误。当我们释放指针的内存~\clref{clnum:pptr:example:consume}时，\verb`perm` 变量被消耗。因此，如果代码试图再次读取该指针~\clref{clnum:pptr:example:bad-read}，Rust 的线性检查器就会报告错误，因为这会产生对 \verb`perm` 的另一次使用。
+
+
+\begin{figure}
+
+\begin{subfigure}[c]{.46\textwidth}
+
+
+\begin{lstlisting}[language=Verus,style=VerusLineNos]
+impl<T: Copy> PPtr<T> {
+    // Equivalent of `*ptr = v`.
+    #[exec] pub fn write(&self,
+            #[proof] perm: &mut PermData<V>, v: V) {
+        requires(equal(self.id(), old(perm).view().pptr)); %*\clnum\label{clnum:pptr:write:requiresid}*
+        ensures([
+            equal(perm.view().pptr, self.id()),
+            equal(perm.view().value, Option::Some(v)), %*\clnum\label{clnum:pptr:write:ensuresvalue}*
+        ]);
+        ...
+    }
+
+    // Read through the pointer and return the value. Requires the memory to be initialized.
+    #[exec] pub fn read(&self,
+            #[proof] perm: &PermData<V>) -> V {
+        requires([
+            equal(self.id(), perm.view().pptr), %*\clnum\label{clnum:pptr:read:requiresid}*
+            perm.view().value.is_Some() ]); %*\clnum\label{clnum:pptr:read:requiresinit}*
+        ensures(|v: V| equal(Option::Some(v),
+            perm.view().value)); %*\clnum\label{clnum:pptr:read:ensuresvalue}*
+        ...
+    }
+}
+\end{lstlisting}
+\caption{Selected functions from the \texttt{PPtr<T>} API, a core \verus primitive.} \label{fig:pptr:api}
+\end{subfigure}
+\hfill
+\begin{subfigure}[c]{.50\textwidth}
+
+
+\begin{lstlisting}[language=Verus,style=VerusLineNos]
+fn main() {
+    // Allocate memory.
+    let alloc = PPtr::<u64>::empty();
+    // Unpack the return value into the pointer and the (ghost) permission
+    let pptr = alloc.0;
+    #[proof] let mut perm = alloc.1.0;
+
+    // Initially, pptr points to unitialized memory, and the `perm` proof-object represents that as the value `None`.
+    assert(equal(perm.view().pptr, pptr.id()));
+    assert(equal(perm.view().value, Option::None));
+
+    // We can write a value through the pptr (thus initializing the memory).
+    pptr.write(&mut perm, 5); 
+
+    // Having written the value, this is reflected in the permission object:
+    assert(equal(perm.view().value, Option::Some(5)));
+
+    // We can now read it:
+    let x = pptr.read(&perm); 
+    assert(x == 5);
+
+    // Free the memory:
+    pptr.free(perm); %*\clnum\label{clnum:pptr:example:consume}*
+
+    // This would error as `perm` was just consumed 
+    // let z = pptr.read(&perm); %*\clnum\label{clnum:pptr:example:bad-read}*
+}
+\end{lstlisting}
+\caption{Example usage of \texttt{PPtr<T>}} \label{fig:pptr:ex}
+\end{subfigure}
+    \caption{
+        \label{fig:pptr}
+        The \texttt{PPtr<T>} API and an example usage.
+        Though the two functions shown here require \texttt{T: Copy}, this is not a general
+        restriction on the \texttt{PPtr} library.
+    }
+\end{figure}
+
+最后，注意该 API 的安全性关键取决于我们添加前置条件（并通过证明器验证它们）的能力。
+例如，我们已看到 \verb`write` 的规约要求权限对应于通过~\clref{clnum:pptr:write:requiresid}写入的指针，而如果没有这一要求，它就会极其不健全。
+因此，像这样的安全 API \emph{无法在原生 Rust 中实现}：为了无条件安全，该前置条件将需要成为运行时检查，这意味着 \verb`PermData` 对象就不能是幽灵对象，并且该抽象也无法做到零成本。
+
+\input{example-dlist}
+

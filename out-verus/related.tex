@@ -1,0 +1,64 @@
+% !TEX root = paper.tex
+
+\section{相关工作}\label{sec:related}
+
+存在许多用于验证 Rust 代码的工具。
+据我们所知，没有其他工具利用 Rust 的借用检查器来强制执行线性幽灵权限。
+然而，在其他维度上，Verus 与其他项目之间存在显著的重叠。
+
+Creusot~\cite{denis:hal-03737878} 可能是与 Verus 最接近的工具，因为它使用 Rust 代码来表达规约和证明，并基于一个名为 Pearlite 的宏。
+Creusot 函数可以被标注为 \verb`#[logic]` 或 \verb`#[predicate]`，以表明这些函数是幽灵函数。
+它们类似于 Verus 的 \verb`spec` 函数，因为它们不进行线性性和借用检查
+（“Pearlite 公式由 Rust 编译器的前端进行类型检查，但不进行借用检查”）。
+Creusot 没有像 Verus 的 \verb`proof` 函数和 \verb`proof` 变量那样经过线性性和借用检查的幽灵代码。
+Verus 的 SMT-LIB 编码在概念上类似于 Creusot~\cite{denis:hal-03737878} 通过 Why3~\cite{boogie11why3} 证明器所生成的编码，后者需要一个中间步骤：在 Creusot 中，Rust 代码首先被转换为 Why3 的 MLCFG（一种带有标签块和 goto 的 ML），然后 Why3 为后端求解器编码验证条件。
+
+Prusti~\cite{DBLP:journals/pacmpl/Astrauskas0PS19,DBLP:conf/nfm/AstrauskasBFGMM22} 通过将 Rust 代码翻译到 Viper 分离逻辑引擎中来验证 Rust 代码~\cite{DBLP:conf/vmcai/0001SS16}，从而有效地重新验证 Rust 借用检查器所强制实施的所有权属性。这种相对重量级的编码会为 SMT 求解器生成更大的公式，但可用于规避 Rust 借用检查规则的 Rust \verb`unsafe` 代码。相比之下，\verus 依赖 Rust 借用检查器所保障的内存安全，从而无需普遍使用分离逻辑——相反，用户可以仅针对需要它们的棘手情况，选择性地应用基于线性幽灵权限的分离逻辑风格技术。
+
+Aeneas~\cite{DBLP:journals/pacmpl/HoP22} 通过将 Rust 代码翻译为 \fstar 中的纯函数式表示来验证 Rust 代码。
+在这种验证风格中，
+程序员针对可执行 Rust 代码的函数式表示构建证明，
+这与 Verus 的 Hoare 逻辑风格截然不同，
+在后者中，程序员用前置条件、后置条件和循环不变量对 Rust 代码进行标注。
+
+% {Verifying Rust Programs with SMACK} % https://soarlab.org/publications/2018_atva_bhr/
+
+% {CRust: A Bounded Verifier for Rust} % https://alastairreid.github.io/RelatedWork/papers/toman:ase:2015/
+
+\citet{DBLP:journals/pacmpl/YanovskiDJD21} 提出了一种称为 \verb`GhostCell` 的数据类型，它以类似于我们的 \verb`PCell` 和 \verb`PermData` 的方式将数据与权限分开。主要区别在于，\verb`GhostCell` 采用多态类型技巧来强制权限只能与其对应的单元一起使用，而 \verb`PCell` 使用 \verb`requires` 子句来强制这一点，这更加灵活，并允许权限依赖于在类型检查期间未静态确定的数据。此外，虽然 \verb`GhostCell` 用于强制内存安全，但据我们所知，它尚未被用于展示功能正确性属性。
+
+RustBelt~\cite{DBLP:journals/pacmpl/0002JKD18} 是一个验证框架，它为 Rust 中的类型安全建立了一个语义模型：它允许用户验证使用安全 API 的 \verb`unsafe` 代码，即证明任何使用该 API 的类型良好且不含 \verb`unsafe` 的 Rust 程序都是内存安全的。
+这使其与 \verus 形成互补，因为后者依赖于这种内存安全；事实上，可能可以使用 RustBelt 来验证 \verus 的内存原语（\verb`PPtr` 和 \verb`PCell`）及其规约。
+RustBelt 还可以处理具有宽松内存序的原子操作~\cite{DBLP:journals/pacmpl/DangJKD20}，而 \verus 不支持。
+RustBelt 在 Coq 中实现，因此证明是通过策略而非 SMT 编写的。
+
+RustBelt 还被用作 RustHornBelt~\cite{DBLP:conf/pldi/MatsushitaDJD22} 的一部分，后者验证了 RustHorn~\cite{DBLP:conf/esop/0002T020}，即 Creusot 所使用的编码。
+然而，RustHornBelt 仍然要求在 Coq 中证明 \verb`unsafe` 代码的正确性，而 \verus 通过其线性幽灵状态，为常用的 \verb`unsafe` Rust 特性提供了安全、零开销的替代方案。
+具体而言，\verus 为裸指针提供了 \verb`PPtr`，并为 \verb`UnsafeCell` 提供了 \verb`PCell`，从而使用户能够在 \verus 本身中编写代码（否则这些代码将需要那些 \verb`unsafe` 特性）。
+
+不过请注意，虽然 \verus 支持某些 \verb`unsafe` 用例（包括裸指针），但我们针对指针的规约非常简单，只处理指向来自全局内存分配器的堆分配中的指针。一个完整的 Rust 指针模型将支持指向栈变量、cell 内部、结构体字段、引用等的指针，并处理诸如指针来源（pointer provenance）之类的棘手问题。相比之下，Stacked Borrows~\cite{StackedBorrows} 是一种很有前景的 Rust 内存访问操作语义，旨在处理所有这些概念。
+
+分离逻辑~\cite{DBLP:conf/lics/Reynolds02, DBLP:journals/tcs/OHearn07, Iris31}
+是我们的线性幽灵权限的一个灵感来源，
+尽管 Verus 和分离逻辑中使用的技术相当不同。
+在分离逻辑中，权限是逻辑的一部分，而不是程序层面的值，
+两个权限通过分离合取组合在一起。
+在 Verus 中，权限是值，两个权限通过将它们放入一个数据类型中组合在一起。
+因此，在 Verus 中，程序员直接以数据的形式操作权限，
+这可能需要额外的程序员努力，
+但使为 SMT 求解器生成验证条件容易得多，
+因为 SMT 求解器处理的是经典逻辑，而不是分离逻辑。
+
+线性幽灵权限的另一个灵感来源是早期关于在类型系统中利用线性来管理变化状态的工作~\cite{crary1999capcalculus, smith2000aliastypes, zhu2005atsviews, morrisett2005l3}。例如，Alias Types~\cite{smith2000aliastypes} 跟踪一组关于内存状态的约束，这些约束随着内存状态的演化而线性地变化。ATS~\cite{zhu2005atsviews} 以“有状态视图”的形式将这一思想与通过简单依赖类型系统对整数算术的推理结合起来。与我们的方法最相似的是 L3~\cite{morrisett2005l3}，它将“能力”（权限）视为一等线性幽灵值，就像在 Verus 中一样。L3 使用类型变量（具体而言是位置变量）来将能力与指针联系起来，而 Verus 使用 SMT 求解，从而避免了程序员对位置变量进行全称量化或存在量化的负担。SMT 求解与 Rust 自动化借用检查的结合意味着，来自 ATS 和 L3 的思想现在不仅可以在主流语言中实现，而且使用起来很方便。
+
+Dafny~\cite{DBLP:conf/lpar/Leino10} 和 \fstar~\cite{mumon} 支持幽灵代码和幽灵变量。
+\fstar 使用效应系统来区分幽灵函数与可执行函数，
+并具有一个 \verb`erased` 类型来表示幽灵数据。
+\fstar 没有线性类型系统，
+尽管 \fstar Steel 系统~\cite{DBLP:journals/pacmpl/FromherzRSGMMR21}
+支持分离逻辑推理。
+Dafny 支持变量上的 \verb`ghost` 注解，类似于 Verus \verb`spec` 变量，
+并且 Dafny 支持 \verb`lemma`s，类似于 Verus \verb`proof` 函数。
+Linear Dafny~\cite{DBLP:journals/pacmpl/LiLZCHPH22} 用线性类型和借用扩展了 Dafny，
+尽管其线性性和借用不如 Rust 精细（例如，
+Linear Dafny 缺少生命周期变量）。

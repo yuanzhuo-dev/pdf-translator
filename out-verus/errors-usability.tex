@@ -1,0 +1,65 @@
+\section{用户体验与错误报告} \label{sec:user-experience}
+
+我们通过示例来讨论 Verus 的用户体验。假设用户首先定义一个 \verb`Account` 结构体以及一个用于在账户之间转移资金的 \verb`exec` 函数。
+
+\begin{lstlisting}[language=Verus,style=VerusLineNos,firstnumber=6]
+pub struct Account { pub balance: u64 }
+
+pub fn transfer_funds(orig: &mut Account, dest: &mut Account, amount: u64) {
+  requires([ old(orig).balance >= amount, old(dest).balance as nat + amount < u64::MAX ]);
+  ensures([ dest.balance == old(dest).balance + amount, orig.balance == old(orig).balance - amount ]);
+  orig.balance = orig.balance - amount;
+  dest.balance = dest.balance + amount;
+}
+\end{lstlisting}
+
+该函数能够通过验证，因为 Rust 的类型系统确保 \verb`orig` 与 \verb`dest` 不互为别名。事实上，如果用户在调用 \verb`transfer_funds` 时意外地将两个参数设为互为别名，
+\begin{lstlisting}[language=Verus,style=VerusLineNos,firstnumber=15]
+fn main() {
+  let mut acct1 = Account { balance: 20_000 };
+  transfer_funds(&mut acct1, &mut acct1, 20_000);
+  assert(acct1.balance == 10_000);
+}
+\end{lstlisting}
+\noindent
+用户很快就会收到 Rust 借用检查器给出的错误，而 Verus 不会尝试调用 Z3 来验证这个无效程序，从而让用户能够通过修复问题并重新运行 Verus 来快速迭代。
+\begin{lstlisting}[style=Verus,literate=]
+error[E0499]: cannot borrow `acct1` as mutable more than once at a time
+  --> account.rs:17:32
+   |
+17 |     transfer_funds(&mut acct1, &mut acct1, 20_000);
+   |     -------------- ----------  ^^^^^^^^^^ second mutable borrow occurs here
+   |     |              |
+   |     |              first mutable borrow occurs here
+   |     first borrow later used by call
+\end{lstlisting}
+
+如果在 Dafny 中编写类似代码，使用一个 \verb`class`（一种引用类型）来表示 \verb`Account`，则会将 \verb`transfer_funds` 方法声明为 \lstinline[style=Verus]|method TransferFunds(orig: Accnt, dest: Accnt, amnt: nat)|，并带有类似的前置条件和后置条件。Dafny 会报告后置条件无法验证，这可能会误导开发者，因为开发者必须判断此类失败是由 \verb`orig` 与 \verb`dest` 可能存在别名关系导致的；随后开发者需要为 \verb`transfer_funds` 添加一个框架条件，\verb`requires orig != dest`。
+
+针对上述 Rust 借用检查器的失败，用户可能会尝试修复 \verb`main` 函数，
+
+\begin{lstlisting}[language=Verus,style=VerusLineNos,firstnumber=15]
+fn main() {
+  let mut acct1 = Account { balance: 10_000 }; let mut acct2 = Account { balance: 20_000 };
+  #[spec] let total_balance = acct1.balance + acct2.balance;
+  transfer_funds(&mut acct1, &mut acct2, 20_000);
+  assert(total_balance == acct1.balance + acct2.balance);
+}
+\end{lstlisting}
+
+\noindent{}，却无意中引入了一个逻辑错误，Verus 会精确地指出出错代码的位置以及相关上下文（在本例中，是 \verb`transfer_funds` 的定义上未能满足的前置条件）：
+
+\begin{lstlisting}[style=Verus,literate=]
+error: precondition not satisfied
+  --> account.rs:18:5
+   |
+9  |   requires([ old(orig).balance >= amount, old(dest).balance as nat + amount < u64::MAX ]);
+   |              --------------------------- failed precondition
+...
+18 |     transfer_funds(&mut acct1, &mut acct2, 20_000);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+\end{lstlisting}
+
+将转移金额调整为 \verb`10_000` 后，重新运行 Verus 即可成功通过验证。
+
+这种用户体验在概念上类似于 Viper 分离逻辑引擎~\cite{DBLP:conf/vmcai/0001SS16}以及 VeriFast C 和 Java 验证工具~\cite{VeriFast}，区别在于这两个工具都使用一种独立的子结构逻辑来推理内存权限：用户必须显式地操作权限和分离逻辑谓词来处理程序数据。而在 Rust 的线性类型系统中，内存推理权限隐式地与数据所有权相关联，并通过移动值或获取引用来进行操作。

@@ -1,0 +1,186 @@
+\newif\ifextended  % Flag for extended version
+\extendedtrue
+% \extendedfalse     % Comment out for extended version
+
+\ifextended
+\documentclass[acmsmall,screen,authorversion,nonacm,review=false,timestamp=false]{acmart}\settopmatter{printccs=false,printacmref=false}
+\else
+\documentclass[acmsmall,screen]{acmart}
+\fi
+
+\input{conf-prelude}
+
+\ifextended
+% \setcopyright{none}
+% \renewcommand\footnotetextcopyrightpermission[1]{}
+% \pagestyle{plain}
+\makeatletter
+\let\@acmArticle\@empty
+\let\@authorsaddresses\@empty
+\makeatother
+\fi
+
+\usepackage{booktabs}   %% For formal tables: http://ctan.org/pkg/booktabs
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{mathpartir}
+\usepackage{listings}
+\usepackage{listings-rust}
+\usepackage{listings-verus}
+\usepackage{xspace}
+\usepackage{tikz}
+\usepackage{colortbl}
+\usepackage{siunitx}
+
+\usepackage{pifont}      % Provides the ding symbol used for comments
+
+%% Listing options
+\lstdefinestyle{DefaultStyle}
+{
+  basicstyle=\scriptsize\ttfamily\linespread{0.8}\selectfont,
+  breaklines=true,
+  % escapechar=\#,
+  tabsize=1,
+  breakindent=2em,
+  literate={\ \ }{{\ }}1
+}
+
+\lstset{
+  style=DefaultStyle,
+  escapeinside={\%*}{*},
+}
+
+\lstdefinestyle{Verus}%
+{ style=DefaultStyle,
+, identifierstyle=%
+, commentstyle=\color[gray]{0.4}%
+, stringstyle=\color[rgb]{0, 0, 0.5}%
+, keywordstyle={[1]\bfseries}% reserved keywords
+, keywordstyle={[2]\color[rgb]{0.75, 0, 0}}% traits
+, keywordstyle={[3]\color[rgb]{0, 0.5, 0}}% primitive types
+, keywordstyle={[4]\color[rgb]{0, 0.5, 0}}% type and value constructors
+, keywordstyle={[5]\color[rgb]{0, 0, 0.75}}% macros
+, keywordstyle={[6]\color[rgb]{0, 0, 0.75}}% macros
+, columns=spaceflexible%
+, keepspaces=true%
+, showspaces=false%
+, showtabs=false%
+, showstringspaces=true%
+}%
+
+\lstdefinestyle{VerusLineNos}{
+  style=Verus%
+, numbers=left%
+, firstnumber=auto%
+, numberblanklines=true%
+, numberstyle=\color{gray}%
+, numbersep=5pt%
+, xleftmargin=15pt%
+}
+
+\renewcommand{\sectionautorefname}{Section}
+
+%% Aliases
+\newcommand\fstar{F$^\star$\xspace}
+\newcommand{\rust}{\cite{the-rust-language,the-rust-programming-language}\xspace}
+\newcommand*{\verus}[0]{Verus\xspace}
+
+\newcommand{\codemarker}[1]{\hspace{-2em}\tikz[baseline=(char.base)]{\node[shape=rectangle,draw,inner sep=.7pt] (char) {\scriptsize #1};}}
+\newcommand{\inlinecodemarker}[1]{\tikz[baseline=(char.base)]{\node[shape=rectangle,draw,inner sep=.7pt] (char) {\scriptsize #1};}}
+
+% Circled numbers for examples
+\newcommand*\circled[1]{\,\tikz[baseline=(char.base)]{
+            \node[shape=circle,draw,inner sep=.7pt] (char) {\scriptsize\texttt{#1}};}\,}
+\newcounter{clnumcounter}
+\renewcommand{\theclnumcounter}{\Alph{clnumcounter}}
+\newcommand{\clnum}{\refstepcounter{clnumcounter}\circled{\theclnumcounter}}
+\newcommand{\clref}[1]{\hyperref[#1]{\circled{\ref{#1}}}}
+
+\newcounter{lclnumcounter}
+\renewcommand{\thelclnumcounter}{\alph{lclnumcounter}}
+\newcommand{\lclnum}{\refstepcounter{lclnumcounter}\circled{\thelclnumcounter}}
+\newcommand{\lclnumhidden}{\refstepcounter{lclnumcounter}}
+\newcommand{\lclref}[1]{\hyperref[#1]{\circled{\ref{#1}}}}
+
+
+%%%%%%%%%  Conditional Commands  %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\newif\ifsubmit    % Flag for distinguishing submission commands
+\submittrue
+% \submitfalse       % Comment out before submitting 
+
+\def\sectionautorefnamesymbol{Section}
+\def\sectionautorefname{\sectionautorefnamesymbol}
+\def\subsectionautorefname{\sectionautorefnamesymbol}
+\def\subsubsectionautorefname{\sectionautorefnamesymbol}
+\def\subsubsubsectionautorefname{\sectionautorefnamesymbol}
+
+\input{sloc.tex}
+\input{time.tex}
+
+
+% --- CJK support added by pdf-translator ---
+\usepackage{xeCJK}
+\setCJKmainfont{Noto Serif CJK SC}
+\setCJKsansfont{Noto Sans CJK SC}
+\setCJKmonofont{Noto Sans CJK SC}
+\begin{document}
+
+%% Title information
+% \title[Short Title]{Full Title}         %% [Short Title] is optional;
+                                          %% when present, will be used in
+                                          %% header instead of Full Title.
+\ifextended
+\title{\verus: 使用线性幽灵类型验证 Rust 程序（扩展版）}
+\else
+\title{\verus: 使用线性幽灵类型验证 Rust 程序}
+\fi
+% \titlenote{with title note}             %% \titlenote is optional;
+%                                         %% can be repeated if necessary;
+%                                         %% contents suppressed with 'anonymous'
+% \subtitle{Subtitle}                     %% \subtitle is optional
+% \subtitlenote{with subtitle note}       %% \subtitlenote is optional;
+%                                         %% can be repeated if necessary;
+%                                         %% contents suppressed with 'anonymous'
+
+\input{authors}
+
+%% Abstract
+\begin{abstract}
+Rust 编程语言提供了一个强大的类型系统，用于检查线性性和借用，使代码无需垃圾回收即可安全地操作内存，并使 Rust 非常适合开发底层、高保障的系统。对于此类系统，形式化验证可用于证明超越类型安全的功能正确性性质。本文提出 Verus，一种基于 SMT 的形式化验证 Rust 程序的工具。使用 Verus，程序员使用 Rust 语言表达证明和规约，从而使证明能够利用 Rust 的线性类型和借用检查。我们展示了这如何使证明能够操作线性类型化的权限，从而让 Rust 代码安全地操作内存、指针和并发资源。Verus 使用一种新颖的模式系统来组织证明和规约，该系统区分规约与可执行代码及证明：前者不检查线性性和借用，后者则检查线性性和借用。我们在一个小型 lambda 演算中形式化了 Verus 的线性性、借用和模式，并证明了类型安全以及规约和证明的终止性。我们通过一系列示例展示了 Verus，包括操作指针的代码（基于 XOR 的双向链表）、具有内部可变性的代码以及并发代码。
+\end{abstract}
+
+\input{conf-ccs}
+
+%% \maketitle
+%% Note: \maketitle command must come after title commands, author
+%% commands, abstract environment, Computing Classification System
+%% environment and commands, and keywords command.
+\maketitle
+
+\input{intro}
+
+\input{overview}
+
+\input{encoding}
+
+\input{linear-ghost-pointers}
+\input{interior-mutability}
+\input{concurrency}
+
+\input{implementation}
+\input{errors-usability}
+\input{limitations}
+
+\input{formalizationmacros}
+\input{formalization}
+
+\input{related}
+\input{conclusions}
+
+\input{acks}
+
+
+%% Bibliography
+\bibliography{bib}
+
+\end{document}

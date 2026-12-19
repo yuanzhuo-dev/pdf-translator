@@ -1,0 +1,10 @@
+\section{局限性} \label{sec:limitations}
+
+Verus 目前仅支持对作为函数调用参数传递的数据进行可变借用（\verb`&mut`）：
+尚不支持返回值中的可变引用以及赋值右侧的显式借用。
+我们相信，采用类似 Creusot 的方法来添加更完整的支持，主要是一个语法、接口设计和工程方面的问题。
+
+与重新编码所有权属性（例如在 Viper~\cite{DBLP:conf/vmcai/0001SS16} 中使用分离逻辑）的工具不同，Verus 依赖借用检查规则，因此无法对传统的 Rust unsafe 代码进行推理。这可能限制其在严重依赖 unsafe 的应用中的适用性，例如当需要直接操作内存来与内存映射设备通信时。\autoref{sec:unsafe}、\autoref{sec:linear-ghost} 和 \autoref{sec:dlist} 讨论了在某些上下文中缓解对 unsafe 需求的封装方法。
+
+Verus 与 Rust 的类型系统紧密绑定，而 Rust 的类型系统在某些方面比 Coq 和 F* 的依赖类型系统更为受限。这可能会排除某些 Coq 和 F* 所支持的、更复杂的证明组织方式。虽然对可变借用的限制将在不久的将来被解除，但与 Rust 类型系统相关的限制是由 Verus 的设计选择所施加的。
+

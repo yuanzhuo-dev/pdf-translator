@@ -1,0 +1,34 @@
+% !TEX root = paper.tex
+
+\section{实现} \label{sec:implementation}
+
+我们 fork 了 Rust 编译器，以引入额外的钩子和类型检查规则。
+随后我们将 \verus 实现为一个链接到 Rust 编译器的独立“驱动”。
+我们的 fork 与 \verus 都是开源的（\url{https://github.com/verus-lang/verus}），并已被多个验证项目所使用。
+我们正在与 Rust 编译器开发者合作，为 Rust 扩展额外的语言特性，例如对幽灵代码的支持，以更好地将 \verus 与 Rust 集成。%and obviate the need to fork the Rust compiler.
+
+在\autoref{fig:impl:examples}中，我们列出了使用\verus{}验证过的程序和示例。对于每个示例，我们报告了\verb`spec`、\verb`proof`和\verb`exec`代码的行数、验证该示例所需的时间，以及它们所采用的有趣的\verus{}特性。论文图中使用的代码片段摘自这些示例，这些示例的完整版本可在补充材料~\cite{verussupplementary}中获取。
+
+\begin{table}
+\caption{Example programs}
+\begin{tabular}{l|l|l|l|l|l|p{4cm}}
+    \hline
+                           & \multicolumn{4}{l|}{sloc} & verif. &  \\
+    Example                & \verb`spec` & \verb`proof` & \verb`exec` & total & time & \verus features \\ \hline
+    \arrayrulecolor{gray}
+    Allocator pages        & \allocatorpagesspec & \allocatorpagesproof & \allocatorpagesexe & \allocatorpagestotal & \timeallocatorpages & linearity \\ \hline
+    %Doubly-linked list     & \doublylinkedsimplespec & \doublylinkedsimpleproof & \doublylinkedsimpleexe & \doublylinkedsimpletotal & \timedoublylinkedsimple & permissions \\ \hline
+    XOR doubly-linked list & \doublylinkedxorspec & \doublylinkedxorproof & \doublylinkedxorexe & \doublylinkedxortotal & \timedoublylinkedxor & permissions \\ \hline
+    Fibonacci              & \fibospec & \fiboproof & \fiboexe & \fibototal & \timefibo & \\ \hline
+    Vector                 & \vectorspec & \vectorproof & \vectorexe & \vectortotal & \timevector & linearity \\ \hline
+    Interner               & \internerspec & \internerproof & \internerexe & \internertotal & \timeinterner & user ghost state \\ \hline
+    Memoization            & \memoizespec & \memoizeproof & \memoizeexe & \memoizetotal & \timememoize & interior mutability \\ \hline
+    \verb`PCell` example usage           & \pcellspec & \pcellproof & \pcellexe & \pcelltotal & \timepcell & permissions \\ \hline
+    \verb`PPtr` example usage            & \pptrspec & \pptrproof & \pptrexe & \pptrtotal & \timepptr &  permissions \\ \hline
+    \verb`InvCell`         & \invcellspec & \invcellproof & \invcellexe & \invcelltotal & \timeinvcell &  permissions, \texttt{LocalInvariant} \\ \hline
+    FIFO queue             & \queuefifospec & \queuefifoproof & \queuefifoexe & \queuefifototal & \timequeuefifo & permissions, atomics, \phantom{xyz} user ghost state \\ \hline
+    \verus \verb`Rc`       & \rcspec & \rcproof & \rcexe & \rctotal & \timerc & permissions, cells, \phantom{padding} user ghost state \\ \hline
+    \verus \verb`RwLock`   & \rwlockspec & \rwlockproof & \rwlockexe & \rwlocktotal & \timerwlock & permissions, user ghost state \\ \hline
+\end{tabular}
+\label{fig:impl:examples}
+\end{table}

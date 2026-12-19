@@ -1,0 +1,152 @@
+\subsection{已验证示例：双向链表} \label{sec:dlist}
+Rust 的所有权模型通常迫使数据结构保持无环，
+除非使用 unsafe 代码。
+在此，我们说明如何使用 \verb`PPtr` 来验证具有循环指针布局的数据结构，
+具体通过验证一个用双向链表实现的双端队列。
+具体而言，我们使用双向链表表示一个序列 $v_0, v_1, \ldots, v_{n-1}$，
+并实现四个操作
+$\{\text{\texttt{push}}, \text{\texttt{pop}}\}
+\times
+\{\text{\texttt{front}}, \text{\texttt{back}}\}$。
+链表中的第 $i$ 个节点同时具有一个 \verb`prev` 指针和一个 \verb`next` 指针，
+以及序列中的一个元素 $v_i$。顶层数据类型 \verb`DList` 包含
+\verb`head` 和 \verb`tail` 指针，分别指向第一个和最后一个节点。
+完整版本（可在我们的补充材料~\cite{verussupplementary}中找到）
+包含一项额外的节省空间优化：
+每个节点并不分别存储其两个指针，而是存储它们的按位异或。
+
+\begin{figure}
+    \begin{subfigure}{.48\textwidth}
+      \includegraphics[width=\textwidth]{dlist-diagram-left.pdf}
+      \caption{Physical pointer structure of a doubly-linked list.} \label{fig:dlist:phys}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}{.48\textwidth}
+      \includegraphics[width=\textwidth]{dlist-diagram-right.pdf}
+      \caption{Ownership structure of a \verus doubly-linked list, which includes ghost state.} \label{fig:dlist:ghost}
+
+    \end{subfigure}
+    \caption{Doubly-linked lists. The dashed boxes are ghost, \texttt{proof}-mode \texttt{PermData} objects.} \label{fig:dlist}
+\end{figure}
+
+\begin{figure}
+
+\begin{subfigure}{.48\textwidth}
+\begin{lstlisting}[language=Verus,style=VerusLineNos]
+struct Node<V> {
+    prev: Option<PPtr<Node<V>>>,
+    next: Option<PPtr<Node<V>>>,
+    value: V,
+}
+
+struct DList<V> {
+    #[spec] ptrs: Seq<PPtr<Node<V>>>,
+    #[proof] perms: Map<nat, PermData<Node<V>>>,
+    #[exec] head: Option<PPtr<Node<V>>>,
+    #[exec] tail: Option<PPtr<Node<V>>>,
+}
+
+impl<V> DList<V> {
+    #[spec] fn view(&self) -> Seq<V> { /* ... */ }
+
+    #[exec] fn new() -> Self {
+        ensures(|s: Self| s.well_formed(),
+            && s.view().len() == 0); %*\lclnum\label{clnum:dlist:new}*
+        /* ... */
+    }
+
+    #[exec] fn push_back(&mut self, v: V) {
+        requires(old(self).well_formed());
+        ensures(self.well_formed() && %*\lclnum\label{clnum:dlist:push-back}*
+            equal(self.view(), old(self).view().push(v)));
+        /* ... */
+    }
+
+    /* push_front, pop_back, pop_front similar */
+}
+
+fn main() {
+    let mut t = DList::<u32>::new();
+    t.push_back(2);   // 2
+    t.push_back(3);   // 2, 3
+    t.push_front(1);  // 1, 2, 3
+    let x = t.pop_back();  // returns 3
+    let y = t.pop_front(); // returns 1
+    let z = t.pop_front(); // returns 2
+    assert(x == 3);
+    assert(y == 1);
+    assert(z == 2);
+}
+\end{lstlisting}
+\caption{Definition of the \texttt{DList} struct for the doubly-linked list example,
+        along with the double-ended queue API, and example usage.} \label{fig:dlist:code:defn}
+\end{subfigure}\hfill
+\begin{subfigure}{.48\textwidth}
+\begin{lstlisting}[language=Verus,style=VerusLineNos]
+impl<V> DList<V> {
+    #[spec] fn prev_of(&self, i: nat)
+            -> Option<PPtr<Node<V>>> {
+        if i == 0 {
+            None
+        } else {
+            Some(self.ptrs.index(i as int - 1))
+        }
+    }
+
+    #[spec] fn next_of(&self, i: nat)
+            -> Option<PPtr<Node<V>>> {
+        if i + 1 == self.ptrs.len() {
+            None
+        } else {
+            Some(self.ptrs.index(i as int + 1))
+        }
+    }
+
+    #[spec] fn wf_perm(&self, i: nat) -> bool { %*\lclnum\label{clnum:dlist:wf-perm}*
+        self.perms.dom().contains(i) %*\lclnum\label{clnum:dlist:wf-perm-dom}*
+        && equal(self.perms.index(i).view().pptr,
+            self.ptrs.index(i as int).id()) %*\lclnum\label{clnum:dlist:wf-perm-id}*
+        && match self.perms.index(i).view().value {
+            Some(node) => %*\lclnum\label{clnum:dlist:wf-perm-prev-next}*
+                equal(node.prev, self.prev_of(i)) &&
+                equal(node.next, self.next_of(i)),
+            None => false,
+        }
+    }
+
+    #[spec] fn well_formed(&self) -> bool { %*\lclnum\label{clnum:dlist:well-formed}*
+        (if self.ptrs.len() != 0 {
+            equal(self.head, Some(self.ptrs.index(0))) && %*\lclnum\label{clnum:dlist:well-formed-head-tail}*
+            equal(self.tail, Some(self.ptrs.index(self.ptrs.len() as int - 1)))
+        } else {
+            equal(self.head, None) && %*\lclnum\label{clnum:dlist:well-formed-head-tail-none}*
+            equal(self.tail, None)
+        })
+        && forall(|i: nat| imply(0 <= i && i < self.ptrs.len(), self.wf_perm(i))) %*\lclnum\label{clnum:dlist:well-formed-forall}*
+    }
+}
+\end{lstlisting}
+\caption{Definition of \texttt{well\_formed}, used internally by the \texttt{DList}
+         implementation to prove correctness of \texttt{push\_back} and others.} \label{fig:dlist:code:wf}
+\end{subfigure}
+    \caption{Doubly-linked list example} \label{fig:dlist:code}
+\end{figure}
+
+\autoref{fig:dlist:phys} 展示了该链表的物理指针结构。
+然而，该图并未正确反映有效的所有权结构，
+因为它显示每个节点都有多个入指针。
+%
+在 \verus 实现中，我们在 \verb`DList` 中包含一个额外字段：
+幽灵 \verb`permissions` 字段，它通过一个简单的“扁平化”结构为双向链表中的 \emph{每个} 节点维护权限，如 \autoref{fig:dlist:ghost} 所示。
+具体而言，对于每个 $i \in \{0,\ldots,n-1\}$，我们维护一个 \verb`PermData` 对象，
+该对象将指针 $p_i$ 映射到其所指向的值：第 $i$ 个节点的内容，其中包含
+$v_i$ 以及相应的指针，\verb`prev` 作为 $p_{i-1}$，\verb`next` 作为 $p_{i+1}$。
+为了遍历双向链表，用户可以使用 \verb`head` 来确定 $p_0$，
+使用第 $0$ 个权限对象解引用 $p_0$，找到 $p_1$，依此类推。
+换句话说，我们以幽灵方式跟踪链表的整个状态，但要在 \emph{exec-mode} 中获得相同的数据，我们需要实际沿着指针进行遍历。
+
+\autoref{fig:dlist:code} 展示了 API 的一个片段。规约模式下的 \verb`view()` 函数将列表抽象为一个简单的序列 $v_0, v_1, \ldots, v_{n-1}$。执行模式下 API 函数的规约均以这一抽象为基础给出。例如，\verb`DList::new()` 的后置条件表明该列表表示空序列，而 \verb`DList::push_front(v)` 的后置条件则表明 \verb`v` 被追加到序列末尾。其余三个 API 函数（\verb`push_back`、\verb`pop_front` 和 \verb`pop_back`）与此类似。
+
+exec 实现过于复杂，无法在此展示，因此我们改为给出 spec 模式谓词 \verb`well_formed`~\lclref{clnum:dlist:well-formed} 的定义，即在 \verb`DList<T>` 上成立且每个操作都必须保持的不变量。该定义表明~\lclref{clnum:dlist:well-formed-head-tail}，\verb`head` 和 \verb`tail` 指针分别是第一个和最后一个指针（除非列表为空，此时~\lclref{clnum:dlist:well-formed-head-tail-none} 它们均为 \verb`None`）。最后，\verb`forall`~\lclref{clnum:dlist:well-formed-forall} 表明对于每个 $0 \le i < n$，\verb`wf_perm(i)` 成立；也就是说，第 $i$ 个权限是正确的。\verb`wf_perm(i)`~\lclref{clnum:dlist:wf-perm} 的定义表明该权限位于我们的 \verb`perms` 映射~\lclref{clnum:dlist:wf-perm-dom} 中，该权限对应于 $p_i$~\lclref{clnum:dlist:wf-perm-id}，并且节点的 \verb`prev` 和 \verb`next` 字段具有正确的值~\lclref{clnum:dlist:wf-perm-prev-next}。
+
+

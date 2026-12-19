@@ -1,0 +1,1099 @@
+% !TEX root = paper.tex
+
+\section{形式化} \label{sec:formalization}
+
+前面的章节通过示例介绍了 Verus 概念。本节给出一个小型形式化 lambda 演算，以使前面章节中的概念更加精确。该 lambda 演算的目标是作为一个模型，用来展示特定特性及其类型安全。我们并不试图刻画 Rust 和 Verus 的全部语义，因为形式化 Rust 语义本身就是一个庞大且具有挑战性的问题~\cite{pearce-rust-toplas2021, DBLP:journals/corr/abs-1903-00982, DBLP:journals/pacmpl/0002JKD18}。相反，我们聚焦于一小组对 Verus 而言新颖且与类型安全特别相关的主题：
+
+\begin{itemize}
+\item \verb`spec`、\verb`proof` 和 \verb`exec` 函数
+\item \verb`spec`、\verb`proof` 和 \verb`exec` 变量，
+  展示了 \verb`exec` 和 \verb`proof` 变量如何被线性地处理，
+  而 \verb`spec` 变量可以捕获来自 \verb`exec` 和 \verb`proof` 变量的数据的非线性快照
+\item 数据类型字段上的 \verb`spec`、\verb`proof` 和 \verb`exec` 注解
+\item 线性幽灵权限，支持只读借用
+\item 确保 \verb`spec` 和 \verb`proof` 代码的终止性，
+  特别是在存在可变性、递归类型，
+  以及像 trait 或一等函数这类高阶特性的情况下
+\ifextended
+\item \verb`spec` 代码中的默认值，
+  特别是针对在 \verb`proof` 代码和 \verb`exec` 代码中不可居住的类型
+\fi
+\end{itemize}
+
+由于这已经是一份相当可观的主题列表，我们在模型语言中尽量精简其他特性。
+第一，我们完全省略并发。
+第二，我们省略前置条件、后置条件和验证条件生成，转而关注类型安全与终止性。
+（我们认为，验证条件生成可以按照 Linear Dafny~\cite{DBLP:journals/pacmpl/LiLZCHPH22} 形式化的类似风格加入。）
+第三，我们的 lambda 演算是一种以函数式为主、操作值的语言，而不是一种修改存储在位置中的值的命令式语言。
+（这与更详细的、以位置为中心的 Rust 形式化~\cite{pearce-rust-toplas2021, DBLP:journals/corr/abs-1903-00982} 形成对比。）
+\ifextended
+不过，该模型语言确实包含两种形式的可变性。
+第一，该语言支持由线性幽灵权限控制的加载和存储操作。
+第二，该 lambda 演算包含一个极小的非线性可变堆
+（实际上，只是一个非线性可变堆位置），
+用于展示在存在可变性的情况下高阶代码的类型安全。
+\else
+不过，该模型语言确实包含可变性，
+其形式是由线性幽灵权限控制的加载和存储操作。
+（本文的扩展版~\cite{verus2023extended} 还包含第二种可变性，
+其形式是一个极小的非线性可变堆。）
+\fi
+
+由于我们的模型语言基于值而非位置，它缺少 Rust 中值（例如类型为 \verb`int`）与该值的引用（例如类型为 \verb`&int` 或 \verb`&mut int`）之间的区分。尽管如此，我们仍希望捕捉某种借用概念，以展示借用的线性幽灵权限。为此，我们将 $\linear$ 和 $\shared$ {\it 用法} 与变量类型标注和表达式类型标注关联起来。用法 ``$\shared$'' 表示不可变借用（如 \verb`&int` 中所示），我们将其用于读取权限。为简单起见，我们省略可变借用，转而用 ``$\linear$'' 标注权限。
+
+我们将这些使用方式构建到模式系统中，风格类似于 Linear Dafny~\cite{DBLP:journals/pacmpl/LiLZCHPH22}（后者又建立在 Wadler 的 ``let!'' 特性~\cite{DBLP:conf/ifip2/Wadler90} 以及 Cogent 对借用的纯函数式支持~\cite{cogent} 等早期工作之上）。我们将模式 $\mode$ 定义为 $\spec$、$\prf$ 或 $\exec$（见 \autoref{fig:formal:syntax}），并带有一个自反、传递的序关系 $\exec \modeless \prf \modeless \spec$，以及一个最小上界 $\mode_1 \modejoin \mode_2$，它是最小的 $\mode$，使得 $\mode_1 \modeless \mode$ 且 $\mode_2 \modeless \mode$。然后，我们将使用方式 $\usage$ 与 proof 和 exec 模式关联起来，因为 proof 和 exec 变量可以是线性的或借用的：\[
+\modeu ::= \spec \sep \modu{\prf}{\usage} \sep \modu{\exec}{\usage}
+\]。环境 $\xenv ::= \{x_1 \mapsto \utyp{\modeu_1}{\typ_1}, \ldots, x_n \mapsto \utyp{\modeu_n}{\typ_n}\}$ 跟踪每个变量的模式、使用方式和类型。我们将绑定 $x \mapsto \utyp{\modu{\mode}{\linear}}{\typ}$ 称为线性绑定，并将 $x \mapsto \utyp{\modu{\mode}{\shared}}{\typ}$ 和 $x \mapsto \utyp{\spec}{\typ}$ 称为非线性绑定。我们写作 $\envl\xenv$，用于仅从 $\xenv$ 中提取线性绑定；并写作 $\envn\xenv$，用于仅从 $\xenv$ 中提取非线性绑定（见 \autoref{fig:formal:typingdefs}）。
+
+我们用 $\xenv_1, \xenv_2$ 将两个环境连接起来。不过，在编写类型规则时，我们常常希望以比简单连接更精细的方式拆分环境。特别是，我们希望在各子表达式之间拆分线性绑定，同时在子表达式之间共享非线性绑定。为此，我们写作 $\xenv = \envmerge{\xenv_1}{\xenv_2}$。例如，在将两个整数相加的类型规则中（见 \autoref{fig:formal:typing}），左子表达式获得环境 $\xenv_1$，右子表达式获得环境 $\xenv_2$：
+\[
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv_1}{\xenv_1}{\mode}{\laxity}{\expr_1}{\modeu}{\typint}
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\penv_2}{\xenv_2}{\mode}{\laxity}{\expr_2}{\modeu}{\typint}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envmerge{\penv_1}{\penv_2}}{\envmerge{\xenv_1}{\xenv_2}}{\mode}{\laxity}{\expr_1 + \expr_2}{\modeu}{\typint}
+}
+\]
+（其他环境暂时可以忽略；\autoref{sec:termination} 讨论 $\datadecls$ 和 $\heaptyp$，\autoref{sec:permissions} 讨论 $\penv$ 和 $\mode$。）
+
+当 $\xenv = \envmerge{\xenv_1}{\xenv_2}$ 时，
+$\xenv$ 中的所有非线性绑定都同时出现在 $\xenv_1$ 和 $\xenv_2$ 中。
+然而，线性绑定更为微妙：
+$\xenv$ 中的线性绑定会原样出现在其中一个环境（$\xenv_1$ 或 $\xenv_2$）中，
+并在另一个环境中被降级为模式 $\spec$。
+因此，未获得该线性绑定的环境仍然可以在规约中提及该变量。
+例如，如果 $\xenv$ 拥有 $x_2$ 的线性绑定，并且我们将 $\xenv$
+拆分为 $\xenv = \envmerge{\xenv_1}{\xenv_2}$，
+且 $\xenv_1$ 获得 $x_2$ 的线性绑定，
+那么 $\xenv_2$ 将获得 $x_2$ 的 $\spec$ 绑定：
+
+$\xenv = \{x_1 \mapsto \utyp{\modu{\exec}{\shared}}{\typ},\: x_2 \mapsto \utyp{\modu{\exec}{\linear}}{\typ}\}$
+
+$\xenv_1 = \{x_1 \mapsto \utyp{\modu{\exec}{\shared}}{\typ},\: x_2 \mapsto \utyp{\modu{\exec}{\linear}}{\typ}\}$
+
+$\xenv_2 = \{x_1 \mapsto \utyp{\modu{\exec}{\shared}}{\typ},\: x_2 \mapsto \utyp{\spec}{\typ}\}$
+
+（$\envmerge{\xenv_1}{\xenv_2}$ 的形式化定义见 \autoref{fig:formal:typingdefs}。）
+
+遵循 Linear Dafny 的形式化，我们的模型语言允许通过在一个词法作用域内临时将线性变量视为共享变量来进行借用。例如，在顺序表达式 $\exprseq{\expr_1}{\expr_2}$ 中，第一个表达式 $\expr_1$ 可以将环境 $\xenv_b$ 的一部分视为共享的，然后这些变量在 $\expr_2$ 中恢复为线性的：
+\[
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv_1, \envshared{\penv_b}}{\xenv_1, \envshared{\xenv_b}}{\mode}{\laxity}{\expr_1}{\modeu_1}{\typunit}
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\penv_2, \envlinear{\penv_b}}{\xenv_2, \envlinear{\xenv_b}}{\mode}{\laxity}{\expr_2}{\modeu_2}{\typ_2}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{(\envmerge{\penv_1}{\penv_2}), \envlinear{\penv_b}}{(\envmerge{\xenv_1}{\xenv_2}), \envlinear{\xenv_b}}{\mode}{\laxity}{\exprseq{\expr_1}{\expr_2}}{\modeu_2}{\typ_2}
+}
+\]
+这里，记号 $\envlinear{\xenv_b}$ 表示将 $\xenv_b$ 中所有证明/执行绑定设为线性的，$\envshared{\xenv_b}$ 表示将 $\xenv_b$ 中所有证明/执行绑定设为共享的。
+（关于这种借用风格的更多细节，它受到 Wadler 的 ``let!'' 特性的启发~\cite{DBLP:conf/ifip2/Wadler90}，参见~\cite{DBLP:journals/pacmpl/LiLZCHPH22}。）
+
+为简单和清晰起见，模型语言实现了一个线性类型系统，禁止丢弃线性资源；例如，它不允许丢弃权限，并且释放线性 \verb`struct` 的唯一方式是通过模式匹配对其进行解构。
+（Rust 的行为更像仿射类型系统，允许丢弃任何值。）
+Rust 包含一个 \verb`Copy` trait，由 \verb`bool` 和 \verb`u64` 等简单类型实现，面向本身非线性且可被自由复制的类型。
+我们的模型语言还包含一个判断 $\cjudgment{\datadecls}{\mode}{\typ}$
+\ifextended
+（形式化定义见 \autoref{fig:formal:additional}）
+\else
+（形式化定义见本文扩展版~\cite{verus2023extended}）
+\fi
+用于表示类型 $\typ$ 可以被复制或丢弃，不过为简单起见，复制和丢弃是显式的，使用表达式 $\exprcopy{\expr}$ 和 $\exprdrop{\expr}$。
+
+尽管线性类型系统禁止复制和丢弃线性资源，但它允许在规约中进行任意的隐式复制和丢弃。它将 $\cjudgment{\datadecls}{\spec}{\typ}$ 定义为对所有类型都为真，因此在 $\spec$ 模式下，代码总是可以使用 $\exprcopy{\expr}$ 和 $\exprdrop{\expr}$。此外，当使用 $\envmerge{\xenv_1}{\xenv_2}$ 在子表达式之间拆分变量时，$\spec$ 变量可以被隐式复制。特别地，由于环境拆分创建了线性变量绑定的 $\spec$ 副本，$\spec$ 变量可用于捕获可变线性资源的不可变快照。例如，如果变量 $x_l$ 是线性绑定的，则表达式 ``$\exprlet{\spec}{x_s}{x_l}{\expr}$'' 可以生成线性变量 $x_l$ 的一个 $\spec$ 副本 $x_s$，而不消耗 $x_l$。这里，$\expr$ 可以继续线性地使用 $x_l$，同时保留不可变快照 $x_s$。这允许规约既讨论线性资源的过去状态（旧快照），也讨论当前状态，这对于关联旧状态与新状态的规约很有用。
+
+\subsection{权限} \label{sec:permissions}
+
+\autoref{sec:ghost:perms} 描述了线性幽灵权限如何允许对底层指针进行安全操作。为了对权限和指针进行建模，模型语言包含一个 $\typpermi{\typ}$ 类型，表示向指针 $\integer$ 读取或写入值的权限；为简单起见，该指针只是一个整数常量。对指针和权限有三种操作：
+
+\begin{itemize}
+\item $\exprpreadi{\expr_p}$ 读取存储在指针 $\integer$ 处的值，
+  基于权限 $\expr_p$ 所授予的访问权
+\item $\exprpwritei{\expr_v}{\expr_p}$ 将新值 $\expr_v$ 写入指针 $\integer$，
+  基于权限 $\expr_p$ 所授予的访问权
+\item $\exprpdata{\expr_p}$ 对当前存储在指针 $\integer$ 处的值获取一个 $\spec$ 模式快照，
+  基于权限 $\expr_p$ 的 $\spec$ 模式副本所授予的访问权
+\end{itemize}
+
+\autoref{fig:formal:typingdefs} 给出了这些操作的类型规则。
+每个操作都使用同一个权限，但采用不同的模式。
+写入要求对权限进行线性访问，从而使得该权限的任何别名视图都不会持有陈旧的权限视图。
+而读取则可以在模式为 $\shared$ 的借用权限上执行。
+最后，$\exprpdata{\expr_p}$ 以模式 $\spec$ 使用权限，从而允许在规约中使用它。
+为简单起见，我们省略释放权限或分配新权限的操作；我们假设所有权限都在程序启动时传入程序，并在程序结束时返回。
+然而，$\exprpwritei{\expr_v}{\expr_p}$ 的类型规则允许程序改变权限的类型，实际上就是为新类型重新分配内存。
+因此，对权限的线性处理至关重要；如果权限不是线性的，程序就可能使用陈旧的权限，按照已经过时的类型从内存中读取值，从而破坏类型安全。
+我们的类型安全定理（\autoref{sec:soundness}）确保这种情况不会发生。
+
+虽然 $\exprpdata{\expr_p}$ 仅是幽灵操作，但 $\exprpreadi{\expr_p}$ 和 $\exprpwritei{\expr_v}{\expr_p}$ 会执行运行时动作，在实现中它们会被编译为机器码。由于证明和规约是幽灵代码，它们不允许执行 $\exprpreadi{\expr_p}$ 和 $\exprpwritei{\expr_v}{\expr_p}$ 操作。为强制执行这一点，类型规则中包含一个访问级别 $\mode$，用于限制代码可以执行的操作。许多操作（例如整数加法）可以在任何模式下执行，但 $\exprpreadi{\expr_p}$ 和 $\exprpwritei{\expr_v}{\expr_p}$ 只能在 $\exec$ 模式下执行：\[
+\inferrule{
+  \ldots
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envmerge{\penv_1}{\penv_2}}{\envmerge{\xenv_1}{\xenv_2}}{\exec}{\laxity}{\exprpwritei{\expr_v}{\expr_p}}{\modu{\prf}{\linear}}{\typ}
+}
+\] $\exec$ 函数的主体以访问级别 $\exec$ 进行类型检查，可以执行运行时读写；而 $\prf$ 和 $\spec$ 函数的主体则以访问级别 $\prf$ 和 $\spec$ 进行类型检查，因此不能执行运行时读写。
+
+我们的模式语言的形式语义使用值 $\exprpermi{\val}$ 来表示指针 $\integer$ 所指向的存储位置，其中保存着内容 $\val$。注意，这个存储位置只是一个值，因此它可以在表达式之间传递，进出函数；不过类型系统的线性性确保同一个指针的权限绝不会存在两个不一致的线性副本。然而，可能存在许多四处流动的 $\spec$ 权限副本，它们包含旧权限状态的快照，并且代码允许在这些快照上执行 $\exprpdata{x_s}$，以将旧内容作为 $\spec$ 值获取。事实上，$\exprpdata{x_s}$ 返回与快照 $x_s$ 关联的内容而不是最新值，这一点很重要，因为规约必须是确定性的：它们不能仅仅因为状态发生了变化就产生不同的值。
+
+为了证明我们模型语言的类型安全，我们必须证明良类型性得到保持，包括权限值的良类型性。为此，我们使用一个环境 $\penv$，它跟踪每个存储位置 $\integer$ 当前是线性的还是被借用的（$\shared$）。我们还需要对权限的快照化 $\spec$ 副本进行类型检查。为此，我们提供一条特殊的“死胡同”规则，允许权限的过期副本以仅 $\spec$ 的形式持续存在（见 \autoref{fig:formal:typing2}）；这是健全的，因为仅 $\spec$ 的权限不能被强制转换回用于运行时读写的 $\shared$ 或 $\linear$ 权限（因此我们将 $\spec$ 副本描述为“死胡同”）。
+
+\subsection{函数与生命周期}
+
+由于我们的模型语言是一种 lambda 演算，它支持函数。这既可以对一阶函数建模（如上一节示例所示），也可以对高阶特性建模。例如，Verus 在规约中支持一等函数。Verus 还支持带有以 \verb`self` 参数为接收者的方法的简单 trait；这些简单 trait 可以编码一等函数。
+
+Rust 中的一等函数（在 Rust 术语中称为闭包）比简单类型 lambda 演算函数要复杂得多。首先，Rust 区分 \verb`Fn` 和 \verb`FnOnce`，前者表示可被多次调用的函数，后者表示只能被调用一次的函数。（还有 \verb`FnMut`，我们不对其建模。）\verb`FnOnce` 函数可以捕获线性变量，而 \verb`Fn` 函数则不能。我们定义了一个 {\it 可调用性} $\callability ::= \once \sep \many$ 来表示这种区别。
+
+Rust 的一等函数也具有与之关联的生命周期，因此函数不能比其捕获的变量存活得更久，即使这些变量是非线性的（例如，类型为 \verb`&int` 的变量）。Rust 的生命周期机制相当复杂，包括对生命周期变量进行参数化，但为简单起见，我们的模型语言只包含两个硬编码的生命周期 $\lifetime ::= \static \sep \restricted$。生命周期 $\static$ 表示函数可以自由传递，因为它不捕获任何 $\shared$ 变量；而生命周期 $\restricted$ 表示函数可能捕获了 $\shared$ 变量，因此该函数不能返回到最近的包围借用作用域之外。（请注意，这种相当严格的限制仅适用于模型语言；实际的 \verus 实现允许使用 Rust 更复杂的生命周期变量。）定义 $\textrm{function\_body\_context}$（见 \autoref{fig:formal:typingdefs}）精确规定了在 $\callability$ 与 $\lifetime$ 的四种组合下，函数定义体可以捕获哪些变量。
+
+最后，Verus 为函数增加了又一个维度：一个模式 $\mode$，用于表示函数是 $\spec$ 函数、$\prf$ 函数还是 $\exec$ 函数。函数调用 $\exprapp{\expr_f}{\expr_a}$（\autoref{fig:formal:typing2}）的类型规则要求，函数 $\expr_f$ 的模式必须根据当前访问级别可访问，这意味着如果当前访问级别是 $\mode$ 且 $\expr_f$ 是模式为 $\mode_f$ 的函数，则 $\mode \modeless \mode_f$。
+
+有了所有这些配置选项，
+我们可以编写类型为 $\typfun{\mode}{\callability}{\lifetime}{\modeu_1}{\typ_1}{\modeu_2}{\typ_2}$ 的函数定义 $\exprfun{\mode}{\callability}{\lifetime}{x}{\modeu}{\typ}{\expr}$。
+\autoref{fig:formal:typing2} 给出了为函数定义分配函数类型的两条主要规则，
+一条针对非 spec 函数，另一条针对 spec 函数。
+后者允许 spec 函数捕获共享变量的快照而无需担心生命周期；
+它不允许直接捕获线性变量（因为这会实际上丢弃该线性变量），
+但程序总是可以通过从周围环境中分离出线性变量的一个 $\spec$ 副本，
+并捕获该 $\spec$ 副本，从而间接捕获线性变量。
+
+该语言还允许对非 spec 函数进行 $\spec$ 快照。
+正如权限的快照需要一条死端规则一样，函数也需要死端规则，这带来了一点略显烦人的技术性细节。
+我们本可以编写非常简单的死端规则，完全忽略函数体，这会是健全的，因为作为 $\spec$ 值被快照的非 spec 函数永远无法被调用，因此函数体无关紧要。
+然而，我们在 \autoref{sec:soundness} 中的终止性证明基于将我们的模型语言翻译为归纳构造演算（CIC，Coq 所使用的逻辑），并且对于这种翻译，我们需要保留足够多的函数体，以形成一个良类型的 CIC 项。
+为此，我们需要放宽线性检查，以便所保留的函数体在模型语言中仍然是良类型的。
+\ifextended
+因此，我们用一个标志 $\laxity ::= \lstrict \sep \llax$ 参数化所有类型规则，该标志启用（$\lstrict$）或禁用（$\llax$）线性检查，并将 $\llax$ 用于死端函数规则。
+但请注意，$\laxity$ 仅用于辅助 CIC 翻译，并不对应于 Verus 中类型检查和模式检查的实际实现中的任何内容；Verus 始终使用 $\lstrict$ 规则。
+\else
+我们使用记号 $\turnstile_{\llax}$ 来表示这种放宽后的检查；其细节包含在本文的扩展版本中~\cite{verus2023extended}。
+\fi
+
+\ifextended
+\subsubsection{默认值} \label{sec:default}
+
+在 Verus 中，$\spec$ 函数是全函数，并且与 SMT 全函数紧密对应，其目的是支持从 Verus 到 SMT 查询的直接、高效翻译。
+与 Z3、Boogie 和 Creusot 中一样，
+但与 Dafny、\fstar 和 Coq 中不同，
+Verus 的 $\spec$ 函数对于所有可能的输入，始终返回其输出类型的某个值。
+例如，除法函数在除以零时是未解释的；
+它返回某个整数，但我们无法知道是哪个整数。
+包装了除法操作的 Verus 函数本身是良构的，
+并返回除法所返回的任意整数：
+
+\begin{lstlisting}[language=Verus]
+#[spec]
+fn my_div(i: int, j: int) -> int { i / j }
+\end{lstlisting}
+
+另一方面，非 spec 函数是部分函数：
+例如，Verus 禁止在 $\prf$ 和 $\exec$ 函数中除以零。
+（如果上面的代码被声明为 \verb`#[proof]` 或 \verb`#[exec]`，
+就需要一个指定 $j \neq 0$ 的前置条件。）
+因此，确保 $\spec$ 值不会泄漏回非 spec 代码中很重要。
+对于返回不可居类型的 spec 函数来说，这一点尤其重要，
+例如 Rust 的 ``Never'' 类型（在 Rust 语法中写作 ``!''）；
+Never 类型的值作为 $\exec$ 值出现将是不健全的。
+（关于不可居类型的值在 Dafny 中导致不健全性的真实案例，
+参见~\cite{dafny:unsoundness}。）
+
+为了对此建模，我们在语言中包含类型 $\typnever$，以及一个特殊的默认值 $\exprbottom$，它在规约中具有该类型（并且在规约中为 {\it only}）。为了证明该值不会泄漏到 $\prf$ 变量或 $\exec$ 变量中，我们加入一个表达式 $\exprcrashnever{\expr}$，它可用于 $\prf$ 和 $\exec$ 模式，并在给定类型为 $\typnever$ 的值时会崩溃（无法步进）。我们的类型安全证明保证这种崩溃永远不会发生。
+
+在 $\exprbottom$ 的基础上，我们可以定义所有良构类型的默认值。
+（细节见 \autoref{fig:formal:additional} 中 “$\defaultsto{\typ}{\val}$” 的定义。）
+\fi
+
+\subsection{终止性} \label{sec:termination}
+
+当 Verus 代码被编译时，所有幽灵代码都会被擦除（不会编译为机器码）。只有当幽灵代码始终终止且没有副作用时，这种擦除才是健全的。\autoref{sec:permissions} 中描述的访问级别确保了副作用的缺失。然而，强制终止性则更为微妙，因为当可变性和递归类型与高阶特性（如 trait 和一等函数）结合时，它们常常能够编码非终止行为。
+
+为了了解这种情况是如何发生的，考虑以下两个用 OCaml 编写的示例。
+第一个示例创建一个可变引用，其中保存着一个类型为 \verb`unit -> unit` 的函数。
+然后，它向该可变引用中存入一个新函数
+这个新函数通过从该引用中读取自身来递归调用自身，
+从而导致无限循环：
+
+\begin{lstlisting}
+let r: (unit -> unit) ref = ref (fun () -> ()) in
+r := (fun () -> !r ());
+!r ()
+\end{lstlisting}
+
+第二个示例将一个函数作为参数传递给自身，并使用递归类型 \verb`R` 以类型良好的方式封装该函数。随后该函数调用其参数，这意味着它调用了自身，从而导致无限循环：
+
+\begin{lstlisting}
+type r = | R of (r -> unit)
+let f (R x) = x (R x) in f (R f)
+\end{lstlisting}
+
+\noindent{}（注意：这也可以直接如下编码为 Rust：
+\begin{lstlisting}[language=Verus]
+        trait T { fn f(&self); }
+        fn rec<A: T>(x: &A) { x.f(); }
+        struct S {}
+        impl T for S { fn f(&self) { rec(self); } }
+        fn foo() { let s = S {}; s.f(); }
+\end{lstlisting}
+尽管这样做更为复杂。）
+
+这两个例子都不会被 \verb`decreases` 子句捕获，因为代码中不存在显式递归定义的函数。
+
+\ifextended 为了证明 Verus 能够正确地禁止这些非终止来源，我们在模型语言中再包含两个特性。
+首先，我们添加一个小型堆，它由存储在单个堆位置中的一个值 $\heapval = \val$ 组成，该值具有类型 $\heaptyp = \typ$。
+我们还添加操作 $\exprhread$、$\exprhwrite{\expr}$ 和 $\exprhdata$，用于读取、写入和快照堆数据。
+利用这一点，我们可以用以下堆值 $\heapval$ 来表达非终止：
+\[
+\heapval =
+  \exprfun{\exec}{\many}{\static}{x}{\modu{\exec}{\linear}}{\typunit}
+    {\exprapp{(\exprhread)}{x}}
+\]
+与第一个 OCaml 示例一样，该函数从堆中读取自身，然后调用自身，从而导致无限循环。
+事实上，我们的模型语言允许 $\exec$ 函数出现这种非终止。
+但它禁止 $\spec$ 和 $\prf$ 函数出现这种非终止，因为 $\spec$ 和 $\prf$ 函数没有足够的访问级别 $\mode$ 来调用 $\exprhread$，而后者需要访问级别 $\exec$。
+更微妙的是，它们也没有足够的访问权限来调用 $\exprhdata$，这也可能是另一个非终止来源——与 $\exprpdata{\expr_p}$ 操作不同，$\exprhdata$ 需要访问级别 $\exec$，而不是访问级别 $\spec$。
+（这种访问级别限制还确保了规约是确定性的，因为 $\exprhdata$ 直接从全局堆读取，而不是从快照的权限值读取。）
+
+请注意，Verus 目前使用的是线性权限而非堆，但像 Dafny 和 \fstar 这样的其他语言使用的是堆，而 Linear Dafny 使用的是区域，区域具有与堆类似的性质。我们在模型语言中同时纳入了堆和线性权限，以突显两种方法的规则之间的区别。特别是，我们发现 $\exprpdata{\expr_p}$ 规则与 $\exprhdata$ 规则之间的差异令人意外，值得予以形式化。
+
+我们添加的第二个特性是递归类型定义，其形式为递归结构体。
+\else
+
+我们证明，通过在模型语言中引入以下特性，Verus 能够正确地禁止这些非终止来源：(i) 权限（\autoref{sec:termination}）；(ii) 一个由单个 ref cell 组成的小型堆（在论文的扩展版中~\cite{verus2023extended}）；(iii) 递归类型，其形式为递归结构体，如下文所述。
+
+\fi
+递归结构体声明
+$\datadecl ::= \declstruct{\structname}{\structfield{\mode_1}{\typ_1},\ldots,\structfield{\mode_n}{\typ_n}}$
+声明一个带有 $n$ 个字段的结构体 $\structname$，
+每个字段都具有一个模式和一种类型。
+在构造或解构结构体时，
+类型规则使用 $\modejoin$ 运算符（参见 \autoref{fig:formal:typing2}）将字段的模式与整个结构体值的模式进行合并。
+这种合并确保了，例如，当从 $\exec$ 结构体值的 $\spec$ 快照中读取字段时，
+即使字段模式是 $\prf$ 或 $\exec$，结果也将具有模式 $\spec$。
+
+\ifextended
+作为对递归结构体的补充，该语言还包含一个 option 类型 $\typopt{\typ}$，允许诸如列表和树这类有趣的递归类型。
+option 的规则很直接，但有一个细微之处：用于对 option 进行匹配的表达式（$\exprifsome{x}{\expr_1}{\expr_2}{\expr_3}$）会根据 option 的模式限制 $\expr_2$ 和 $\expr_3$ 的访问级别（见 \autoref{fig:formal:typing}）。
+例如，这禁止 $\exec$ 代码测试一个 $\spec$ option 是 Some 还是 None，并产生依赖于测试结果的副作用。
+不过，它确实允许 $\prf$ 函数测试 $\spec$ option，这在证明中是健全且有用的。
+\fi
+
+良构结构体声明的规则
+\ifextended
+\else
+（包含在本文扩展版中~\cite{verus2023extended}）
+\fi
+允许递归结构体（不过为简单起见，不允许相互递归）。
+这些规则强制执行标准的“严格正性”限制
+（Coq、Lean、\fstar 和 Dafny 均采用此限制）。
+然而，它们仅要求在 $\spec$ 和 $\prf$ 函数类型中满足严格正性；
+在 $\exec$ 函数类型中允许非正使用
+（不同于 Coq、Lean 和 Dafny，其中所有函数类型都受到限制）。
+
+\ifextended
+良构类型的主判断具有如下形式
+$\trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typ}$（见 \autoref{fig:formal:typing2}）。
+环境 $\datadecls$ 包含我们正在检查的当前 struct 之前的所有声明，
+而 $\datadecls_r$ 在允许在当前位置递归使用当前 struct 时包含该 struct。
+全局环境 $\datadecls$ 是良构的（$\djudgment{\datadecls}$），
+当空环境是良构的（$\djudgment{\varnothing}$）且
+每个后续 struct 声明都是良构的：
+\[
+\inferrule{
+  \djudgment{\datadecls}
+  \\
+  \datadecl = \declstruct{\structname}{\structfield{\mode_1}{\typ_1},\ldots,\structfield{\mode_n}{\typ_n}}
+  \\
+  \forall 1\le i \le n,\;(\trjudgment{\datadecls}{\varnothing}{\datadecl}{\typ_i}\;\;\textrm{and}\;\;\ljudgment{\mode_i}{\typ_i}{\static})
+}{
+  \djudgment{\datadecls, \datadecl}
+}
+\]
+例如，针对 $\spec$ 函数类型的规则使得该 struct 在返回类型中可用，
+但在参数类型中不可用（在检查参数类型时 $\datadecls_r$ 被设为 $\varnothing$）：
+
+
+\[
+\inferrule{
+  \trjudgment{\datadecls}{\varnothing}{\varnothing}{\typ_1}
+  \\
+  \trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typ_2}
+}{
+  \trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}
+    {\typfun{\spec}{\many}{\static}{\spec}{\typ_1}{\spec}{\typ_2}}
+}
+\]
+
+相比之下，$\exec$ 函数类型的规则允许在参数类型中递归，
+因此可执行代码仍可通过递归类型表达非终止性。
+（注：使用 $\datadecls_r$ 和 $\datadecls_p$ 这两个独立的环境，
+是因为这些规则实际上强制了两个独立的性质：
+第一是严格正性，第二是递归结构体具有默认值。
+对于第二个性质，声明从 $\datadecls_p$ 开始，然后转移到 $\datadecls_r$。）
+\fi
+
+\subsection{语义与类型安全} \label{sec:soundness}
+
+\ifextended
+\autoref{fig:formal:evaluation}
+\else
+本文的扩展版本~\cite{verus2023extended}
+\fi
+定义了求值规则
+$\heapexp{\heapval}{\expr} \fullstep \heapexp{\heapval'}{\expr'}$
+\ifextended
+用于将堆和表达式单步求值为新的堆和表达式。
+\else
+用于将表达式单步求值为新表达式。
+\fi
+基于此及类型规则，
+我们已证明类型保持、
+进展性以及幽灵代码终止性：
+
+\begin{itemize}
+\item 保持性：
+若 $\djudgment\datadecls$
+且 $\sjudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\heapval}{\expr}{\modeu}{\typ}$
+且 $\heapexp{\heapval}{\expr} \fullstep \heapexp{\heapval'}{\expr'}$，\newline
+则 $\sjudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\heapval'}{\expr'}{\modeu}{\typ}$
+\item 进展性：
+若 $\djudgment\datadecls$
+且 $\sjudgment{\datadecls}{\heaptyp}{\penv}{\varnothing}{\mode}{\heapval}{\expr}{\modeu}{\typ}$
+且 $\expr$ 不是一个值，\newline
+则存在某个 $\heapexp{\heapval'}{\expr'}$ 使得 $\heapexp{\heapval}{\expr} \fullstep \heapexp{\heapval'}{\expr'}$。
+\item 终止性：
+若 $\mode\in\{\spec, \prf\}$
+且 $\djudgment\datadecls$
+且 $\sjudgment{\datadecls}{\heaptyp}{\penv}{\varnothing}{\mode}{\heapval_0}{\expr_0}{\modeu}{\typ}$
+则不存在无限求值序列
+$\heapexp{\heapval_0}{\expr_0} \fullstep \heapexp{\heapval_1}{\expr_1} \fullstep \heapexp{\heapval_2}{\expr_2} \fullstep \heapexp{\heapval_3}{\expr_3} \fullstep \ldots$
+\end{itemize}
+
+补充材料~\cite{verussupplementary}包含这些定理的证明。
+保持性与进展性证明是直接的。
+终止性证明的做法是：将声明、类型和表达式翻译为 CIC（归纳构造演算）的声明和项，然后证明这些 CIC 声明和项是良类型的，并证明 CIC 归约步骤与 $\heapexp{\heapval}{\expr}$ 求值步骤之间的模拟关系。
+到 CIC 的翻译相当简单：
+$\spec$ 和 $\prf$ 函数类型被翻译为对应的 CIC 函数类型，而 $\exec$ 函数类型则简单地翻译为单元类型，
+$\exec$ 函数被完全擦除（翻译为单元值），
+\ifextended
+$\exprpermi{\val}$ 被翻译为 $\val$，并且堆被完全擦除。
+\else
+并且 $\exprpermi{\val}$ 被翻译为 $\val$。
+\fi
+
+
+
+
+
+
+
+
+\begin{figure}
+\begin{tabular}{lcrl}
+variable        & $ x $ & & \\
+integer         & $ \integer $ & ::= & $ \ldots, -2, -1, 0, 1, 2, \ldots $ \\
+struct name     & $ \structname $ & & \\
+usage           & $ \usage $ & ::= & $ \linear \sep \shared $ \\
+mode            & $ \mode $ & ::= & $ \spec \sep \prf \sep \exec$ \\
+mode + usage\!\!  & $ \modeu $ & ::= & $ \spec \sep \modu{\prf}{\usage} \sep \modu{\exec}{\usage}$ \\
+callability     & $ \callability $ & ::= & $ \once \sep \many $ \\
+lifetime        & $ \lifetime $ & ::= & $ \static \sep \restricted $ \\
+type            & $ \typ $ & ::= & $ \typint \sep \typunit
+\ifextended
+                             \sep \typnever
+\fi
+                             \sep \typpermi{\typ} \sep \typopt{\typ} $ \\
+                &           & $ \mid $ & $ \structname \sep \typfun{\mode}{\callability}{\lifetime}{\modeu_1}{\typ_1}{\modeu_2}{\typ_2} $ \\
+value           & $ \val $ & ::= & $ \integer \sep \exprunit
+\ifextended
+                             \sep \exprbottom
+\fi
+                             \sep \exprpermi{v} \sep \exprnone{\typ} \sep \exprsome{\val}{\typ} $ \\
+                &           & $ \mid $ & $ \exprstruct{\structname}{\val_1,\ldots,\val_n} \sep \exprfun{\mode}{\callability}{\lifetime}{x}{\modeu}{\typ}{\expr} $ \\
+expression      & $ \expr $ & ::= & $ x \sep \integer \sep \expr_1 + \expr_2 \sep \exprunit
+\ifextended
+                             \sep \exprbottom \sep \exprdefault{\typ} \sep \exprcrashnever{\expr}
+\fi
+                             $ \\
+\ifextended
+                &           & $ \mid $ & $ \exprhdata \sep \exprhread \sep \exprhwrite{\expr} $ \\
+\fi
+                &           & $ \mid $ & $ \exprpermi{v} \sep \exprpdata{\expr_p} \sep \exprpreadi{\expr_p} \sep \exprpwritei{\expr_v}{\expr_p} $ \\
+                &           & $ \mid $ & $ \exprdrop{\expr} \sep \exprcopy{\expr} \sep \exprseq{\expr_1}{\expr_2} \sep \exprlet{\mode}{x}{\expr_1}{\expr_2} $ \\
+                &           & $ \mid $ & $ \exprnone{\typ} \sep \exprsome{\expr}{\typ} \sep \exprifsome{x}{\expr_1}{\expr_2}{\expr_3} $ \\
+                &           & $ \mid $ & $ \exprstruct{\structname}{\expr_1,\ldots,\expr_n} \sep \exprletstruct{\structname}{x_1,\ldots,x_n}{\expr_1}{\expr_2} $ \\
+                &           & $ \mid $ & $ \exprfun{\mode}{\callability}{\lifetime}{x}{\modeu}{\typ}{\expr} \sep \exprapp{\expr_1}{\expr_2} $ \\
+datatype decl   & $ \datadecl $ & ::= & $ \declstruct{\structname}{\structfield{\mode_1}{\typ_1},\ldots,\structfield{\mode_n}{\typ_n}} $ \\
+datatype decls\!\!  & $ \datadecls $ & ::= & $ \datadecl_1,\ldots,\datadecl_n $ \\
+\ifextended
+heap value      & $ \heapval $ & ::= & $\val$ \\
+heap type       & $ \heaptyp $ & ::= & $\typ$ \\
+\fi
+permission env\!\!\!\!\!\!  & $ \penv $ & ::= & $ \{\integer_1 \mapsto \usage_1, \ldots, \integer_n \mapsto \usage_n\} $ \\
+variable env    & $ \xenv $ & ::= & $ \{x_1 \mapsto \utyp{\modeu_1}{\typ_1}, \ldots, x_n \mapsto \utyp{\modeu_n}{\typ_n}\} $ \\
+\ifextended
+lax checking    & $ \laxity $ & ::= & $ \lstrict \sep \llax $ \\
+\fi
+\end{tabular}
+\caption{Formal Model Language Syntax}
+\label{fig:formal:syntax}
+\end{figure}
+
+
+
+
+
+
+
+
+
+
+
+
+
+\begin{figure}
+\begin{flushleft}
+{\small
+
+$\modeof{\spec} = \spec \quad\quad \modeof{\utyp{\mode}{\usage}} = \mode$
+
+$\islinear{\modeu} = \textrm{true}$ iff $\modeu = \modu{\mode}{\linear}$
+
+\begin{tabular}{ll}
+$\envn\penv = \{\integer \mapsto \shared \;|\; \integer \mapsto \shared \in \penv\}$
+&
+$\envn\xenv = \{x \mapsto \utyp{\modeu}{\typ} \;|\; x \mapsto \utyp{\modeu}{\typ} \in \xenv \wedge \neg \islinear{\modeu}\}$
+\\
+$\envl\penv =  \{\integer \mapsto \linear \;|\; \integer \mapsto \linear \in \penv\}$
+&
+$\envl\xenv =  \{x \mapsto \utyp{\modeu}{\typ} \;|\; x \mapsto \utyp{\modeu}{\typ} \in \xenv \wedge \islinear{\modeu}\}$
+\end{tabular}
+
+\begin{tabular}{ll}
+$\envlinear{\penv} = \{\integer \mapsto \linear \;|\; \integer \mapsto \usage \in \penv\}$
+&
+$\envlinear{\xenv} = \{x \mapsto \utyp{(\modu{\mode}{\linear})}{\typ} \;|\; x \mapsto \utyp{(\modu{\mode}{\usage})}{\typ} \in \xenv\}$
+\\
+$\envshared{\penv} = \{\integer \mapsto \shared \;|\; \integer \mapsto \usage \in \penv\}$
+&
+$\envshared{\xenv} = \{x \mapsto \utyp{(\modu{\mode}{\shared})}{\typ} \;|\; x \mapsto \utyp{(\modu{\mode}{\usage})}{\typ} \in \xenv\}$
+\\
+$ $
+&
+$\envspec{\xenv} = \{x \mapsto \utyp{\spec}{\typ} \;|\; x \mapsto \utyp{\modeu}{\typ} \in \xenv\}$
+\end{tabular}
+
+$\penv = \envmerge{\penv_1}{\penv_2}$ iff $\envl\penv = \envl\penv_1, \envl\penv_2$ and $\envn\penv = \envn\penv_1 = \envn\penv_2$
+
+$\xenv = \envmerge{\xenv_1}{\xenv_2}$ iff $\envl\xenv = \envl\xenv_1, \envl\xenv_2$ and $(\envn\xenv, \envspec{\envl\xenv)} = (\envn\xenv_1, \envspec{\envl\xenv_1)} = (\envn\xenv_2, \envspec{\envl\xenv_2})$
+
+Define $\isunrestricted{\modeu}{\typ}$ to mean: $\modeu \neq (\modu{\mode}{\shared})$
+and $\ljudgment{\modeof{\modeu}}{\typ}{\static}$
+
+Define $\isstatic{\xenv}$ to mean: for all $x\mapsto\modu{\modeu}{\typ}\in\xenv$, $\lifetimeof{\typ} = \static$
+
+Define $\nonspecfunctionmodes{m_f}{\modeu_x}{\modeu_b}{\typ_b}$ to mean:
+$\isunrestricted{\modeu_b}{\typ_b}$ and
+$\mode_f \neq spec$ and
+$\mode_f \modeless \modeof{\modeu_x}$ and
+$\mode_f \modeless \modeof{\modeu_b}$
+
+Define $\functionbodycontext{\callability}{\lifetime}{\penv}{\xenv}{\penv_b}{\xenv_b}{\usage}$ to mean:
+\begin{itemize}
+\item if $\callability = \once$ and $\lifetime = \restricted$ then $\penv_b = \penv$ and $\xenv_b = \xenv$
+\item if $\callability = \many$ and $\lifetime = \restricted$ then $\penv = \envn\penv$ and $\xenv = \envn\xenv$ and $\penv_b = \penv$ and $\xenv_b = \xenv$
+\item if $\callability = \many$ and $\lifetime = \static$ then $\penv = \envn\penv$ and $\penv_b = \varnothing$ and $\xenv = \envn\xenv$ and $\xenv_b = \envspec{\xenv}$
+\item if $\callability = \once$ and $\lifetime = \static$ then $\penv_b = \envl\penv$ and $\xenv_b = \envl\xenv, \envspec{\envn\xenv}$ and $\isstatic{\envl\xenv}$
+\item if $\callability = \once$ then $\usage = \linear$
+\end{itemize}
+
+Define $\lifetimeof{\typ}$ to be:
+\begin{itemize}
+  \item $\lifetimeof{\typfun{\mode}{\callability}{\lifetime}{\modeu_1}{\typ_1}{\modeu_2}{\typ_2}} = \lifetime$
+  \item $\lifetimeof{\typopt{\typ}} = \lifetimeof{\typ}$
+  \item $\lifetimeof{\typ} = \static$ for all other $\typ$
+\end{itemize}
+}
+\end{flushleft}
+\vspace{-2mm}
+\caption{Notation and definitions for type checking}
+\label{fig:formal:typingdefs}
+\end{figure}
+
+
+
+
+
+
+
+
+
+
+
+\begin{figure}
+\begin{flushleft}{\bf Well-typed expression (main rules)} $\ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\laxity}{\expr}{\modeu}{\typ}$\end{flushleft}
+{\small
+
+$
+\inferrule{
+  \mode \modeless \modeof{\modeu_x}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv, x\mapsto\utyp{\modeu_x}{\typ_x}}{\mode}{\laxity}{x}{\modeu_x}{\typ_x}
+}
+$
+\;\;\;\;\;\;\;\;
+$
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv, x\mapsto\utyp{\modu{\mode_x}{\shared}}{\typ_x}}{\mode}{\laxity}{x}{\spec}{\typ_x}
+$
+\medskip\;\;\;\;\;\;\;\;
+$
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv}{\mode}{\laxity}{\integer}{\modeu}{\typint}
+$
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv_1}{\xenv_1}{\mode}{\laxity}{\expr_1}{\modeu}{\typint}
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\penv_2}{\xenv_2}{\mode}{\laxity}{\expr_2}{\modeu}{\typint}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envmerge{\penv_1}{\penv_2}}{\envmerge{\xenv_1}{\xenv_2}}{\mode}{\laxity}{\expr_1 + \expr_2}{\modeu}{\typint}
+}
+\medskip\;\;\;\;\;\;\;\;
+$
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv}{\mode}{\laxity}{\exprunit}{\modeu}{\typunit}
+$
+\medskip\;\;\;\;\;\;\;\;
+\ifextended
+$
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv}{\mode}{\laxity}{\exprbottom}{\spec}{\typnever}
+$
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \tjudgment{\datadecls}{\typ}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv}{\mode}{\laxity}{\exprdefault{\typ}}{\spec}{\typ}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\laxity}{\expr}{\modeu}{\typnever}
+  \\
+  \modeu \neq \spec
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\laxity}{\exprcrashnever{\expr}}{\modeu}{\typunit}
+}
+\medskip\;\;\;\;\;\;\;\;
+$
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv}{\exec}{\laxity}{\exprhdata}{\spec}{\heaptyp}
+$
+\medskip\;\;\;\;\;\;\;\;
+$
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv}{\exec}{\laxity}{\exprhread}{\modu{\exec}{\linear}}{\heaptyp}
+$
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\exec}{\laxity}{\expr}{\modu{\exec}{\linear}}{\heaptyp}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\exec}{\laxity}{\exprhwrite{\expr}}{\modeu}{\typunit}
+}
+\medskip\;\;\;\;\;\;\;\;
+\fi
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv}{\mode}{\laxity}{\val}{\modu{\exec}{\linear}}{\typ}
+  \\
+  \cjudgment{\datadecls}{\exec}{\typ}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv, \integer\mapsto\usage}{\envn\xenv}{\mode}{\laxity}{\exprpermi{\val}}{\modu{\prf}{\usage}}{\typpermi{\typ}}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\laxity}{\expr}{\spec}{\typpermi{\typ}}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\laxity}{\exprpdata{\expr}}{\spec}{\typ}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\exec}{\laxity}{\expr_p}{\modu{\prf}{\shared}}{\typpermi{\typ}}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\exec}{\laxity}{\exprpreadi{\expr_p}}{\modu{\exec}{\shared}}{\typ}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv_1}{\xenv_1}{\exec}{\laxity}{\expr_v}{\modu{\exec}{\linear}}{\typ'}
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\penv_2}{\xenv_2}{\exec}{\laxity}{\expr_p}{\modu{\prf}{\linear}}{\typpermi{\typ}}
+  \\
+  \cjudgment{\datadecls}{\exec}{\typ'}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envmerge{\penv_1}{\penv_2}}{\envmerge{\xenv_1}{\xenv_2}}{\exec}{\laxity}{\exprpwritei{\expr_v}{\expr_p}}{\modu{\prf}{\linear}}{\typ'}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\laxity}{\expr}{\modu{\mode_e}{\linear}}{\typ}
+  \\
+  \cjudgment{\datadecls}{\mode_e}{\typ}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\laxity}{\exprdrop{\expr}}{\modu{\mode_e}{\shared}}{\typ}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\laxity}{\expr}{\modu{\mode_e}{\shared}}{\typ}
+  \\
+  \cjudgment{\datadecls}{\mode_e}{\typ}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\laxity}{\exprcopy{\expr}}{\modu{\mode_e}{\linear}}{\typ}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv_1, \envshared{\penv_b}}{\xenv_1, \envshared{\xenv_b}}{\mode}{\laxity}{\expr_1}{\modeu_1}{\typunit}
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\penv_2, \envlinear{\penv_b}}{\xenv_2, \envlinear{\xenv_b}}{\mode}{\laxity}{\expr_2}{\modeu_2}{\typ_2}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{(\envmerge{\penv_1}{\penv_2}), \envlinear{\penv_b}}{(\envmerge{\xenv_1}{\xenv_2}), \envlinear{\xenv_b}}{\mode}{\laxity}{\exprseq{\expr_1}{\expr_2}}{\modeu_2}{\typ_2}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv_1, \envshared{\penv_b}}{\xenv_1, \envshared{\xenv_b}}{\mode}{\laxity}{\expr_1}{\modeu_1}{\typ_1}
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\penv_2, \envlinear{\penv_b}}{\xenv_2, \envlinear{\xenv_b}, x\mapsto\modu{\modeu_1}{\typ_1}}{\mode}{\laxity}{\expr_2}{\modeu_2}{\typ_2}
+  \\
+  \isunrestricted{\modeu_1}{\typ_1}\:\textrm{or}\:(\penv_b = \varnothing\:\textrm{and}\:\xenv_b = \varnothing)
+  \\
+  \ljudgment{\modeof{\modeu_2}}{\typ_2}{\static}
+  \\
+  \mode_1 = \modeof{\modeu_1}
+  \\
+  \mode \modeless \mode_1
+}{
+  \ejudgment{\datadecls}{\heaptyp}{(\envmerge{\penv_1}{\penv_2}), \envlinear{\penv_b}}{(\envmerge{\xenv_1}{\xenv_2}), \envlinear{\xenv_b}}{\mode}{\laxity}
+    {\exprlet{\mode_1}{x}{\expr_1}{\expr_2}}{\modeu_2}{\typ_2}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \tjudgment{\datadecls}{\typ}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv}{\mode}{\laxity}{\exprnone{\typ}}{\modeu}{\typopt{\typ}}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\laxity}{\expr}{\modeu}{\typ}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\laxity}{\exprsome{\expr}{\typ}}{\modeu}{\typopt{\typ}}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv_1}{\xenv_1}{\mode}{\laxity}{\expr_1}{\modeu_1}{\typopt{\typ_1}}
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\penv_b}{\xenv_b, x\mapsto{\modu{\modeu_1}{\typ_1}}}{\mode_b}{\laxity}{\expr_2}{\modeu_b}{\typ_b}
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\penv_b}{\xenv_b}{\mode_b}{\laxity}{\expr_3}{\modeu_b}{\typ_b}
+  \\
+  \mode \modeless \mode_b
+  \\
+  (\modeof{\modeu_1} \modeless \mode_b)\:\textrm{or}\:(\modeof{\modeu_1} = \spec\:\textrm{and}\:\mode_b = \prf)
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envmerge{\penv_1}{\penv_b}}{\envmerge{\xenv_1}{\xenv_b}}{\mode}{\laxity}{\exprifsome{x}{\expr_1}{\expr_2}{\expr_3}}{\modeu_b}{\typ_b}
+}
+}
+\caption{Type Checking Rules}
+\label{fig:formal:typing}
+\end{figure}
+
+
+
+\begin{figure}
+\begin{flushleft}{\bf Well-typed expression (main rules, continued)}\end{flushleft}
+{\small
+$
+\inferrule{
+  \datadecls = \ldots, \declstruct{\structname}{\utyp{\mode_1}{\typ_1},\ldots,\utyp{\mode_n}{\typ_n}}, \ldots
+  \\
+  \forall 1\le i \le n,\;\ejudgment{\datadecls}{\heaptyp}{\penv_i}{\xenv_i}{\mode}{\laxity}{\expr_i}{(\mode_i\modejoin\modeu)}{\typ_i}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envmergen{\penv_1}{\penv_n}}{\envmergen{\xenv_1}{\xenv_n}}{\mode}{\laxity}{\exprstruct{\structname}{\expr_1,\ldots,\expr_n}}{\modeu}{\structname}
+}
+$
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \datadecls = \ldots, \declstruct{\structname}{\utyp{\mode_1}{\typ_1},\ldots,\utyp{\mode_n}{\typ_n}}, \ldots
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\penv_0}{\xenv_0}{\mode}{\laxity}{\expr_0}{\modeu_0}{\structname}
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\penv_b}{\xenv_b, x_1\mapsto\utyp{(\mode_1\modejoin\modeu_0)}{\typ_1}, \ldots, x_n\mapsto\utyp{(\mode_n\modejoin\modeu_0)}{\typ_n}}{\mode}{\laxity}{\expr_b}{\modeu_b}{\typ_b}
+  \\
+  \ljudgment{\modeof{\modeu_b}}{\typ_b}{\static}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envmerge{\penv_0}{\penv_b}}{\envmerge{\xenv_0}{\xenv_b}}{\mode}{\laxity}{\exprletstruct{\structname}{x_1,\ldots,x_n}{\expr_0}{\expr_b}}{\modeu_b}{\typ_b}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv_b}{\xenv_b, x\mapsto \utyp{\modeu_x}{\typ_x}}{\mode_f}{\laxity}{\expr_b}{\modeu_b}{\typ_b}
+  \\
+  \tjudgment{\datadecls}{\typ_x}
+  \\
+  \functionbodycontext{\callability}{\lifetime}{\penv}{\xenv}{\penv_b}{\xenv_b}{\usage}
+  \\
+  \nonspecfunctionmodes{\mode_f}{\modeu_x}{\modeu_b}{\typ_b}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\laxity}{(\exprfun{\mode_f}{\callability}{\lifetime}{x}{\modeu_x}{\typ_x}{\expr_b})}{\utyp{\mode_f}{\usage}}{(\typfun{\mode_f}{\callability}{\lifetime}{\modeu_x}{\typ_x}{\modeu_b}{\typ_b})}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv, x\mapsto \utyp{\spec}{\typ_x}}{\spec}{\laxity}{\expr_b}{\spec}{\typ_b}
+  \\
+  \tjudgment{\datadecls}{\typ_x}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv}{\mode}{\laxity}{(\exprfun{\spec}{\many}{\static}{x}{\spec}{\typ_x}{\expr_b})}{\spec}{(\typfun{\spec}{\many}{\static}{\spec}{\typ_x}{\spec}{\typ_b})}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \callability = \once\Longrightarrow \islinear{\modeu_1}
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\penv_1}{\xenv_1}{\mode}{\laxity}{\expr_f}{\modeu_1}{(\typfun{\mode_f}{\callability}{\lifetime}{\modeu_a}{\typ_a}{\modeu_b}{\typ_b})}
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\penv_2}{\xenv_2}{\mode}{\laxity}{\expr_a}{\modeu_a}{\typ_a}
+  \\
+  \modeof{\modeu_1} \modeless \mode_f
+  \\
+  \mode \modeless \mode_f
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envmerge{\penv_1}{\penv_2}}{\envmerge{\xenv_1}{\xenv_2}}{\mode}{\laxity}{\exprapp{\expr_f}{\expr_a}}{\modeu_b}{\typ_b}
+}
+\ifextended
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\lstrict}{\expr}{\modeu}{\typ}
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\varnothing}{\envspec{\xenv}}{\exec}{\lstrict}{\heapval}{\modu{\exec}{\linear}}{\heaptyp}
+  \\
+  \cjudgment{\datadecls}{\exec}{\heaptyp}
+  \\
+  \lifetimeof{\heaptyp} = \static
+}{
+  \sjudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\heapval}{\expr}{\modeu}{\typ}
+}
+\fi
+}
+
+\begin{flushleft}{\bf Well-typed expression (dead-end rules)} $\ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\laxity}{\expr}{\modeu}{\typ}$\end{flushleft}
+{\small
+$
+\inferrule{
+  \envspec{\xenv} = \envspec{\xenv'}
+  \\
+  \modeof{\modeu} = \modeof{\modeu'}
+  \\
+  \ejudgment{\datadecls}{\heaptyp}{\penv'}{\xenv'}{\mode}{\llax}{\expr}{\modeu'}{\typ}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\penv}{\xenv}{\mode}{\llax}{\expr}{\modeu}{\typ}
+}
+$
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv}{\mode}{\laxity}{\val}{\modeu}{\typ}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv}{\mode}{\laxity}{\exprpermi{\val}}{\spec}{\typpermi{\typ}}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv, x\mapsto \utyp{\modeu_x}{\typ_x}}{\mode_f}{\llax}{\expr_b}{\modeu_b}{\typ_b}
+  \\
+  \tjudgment{\datadecls}{\typ_x}
+  \\
+  \nonspecfunctionmodes{\mode_f}{\modeu_x}{\modeu_b}{\typ_b}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv}{\mode}{\laxity}{(\exprfun{\mode_f}{\callability}{\lifetime}{x}{\modeu_x}{\typ_x}{\expr_b})}{\spec}{(\typfun{\mode_f}{\callability}{\lifetime}{\modeu_x}{\typ_x}{\modeu_b}{\typ_b})}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv, x\mapsto \utyp{\modeu_x}{\typ_x}}{\mode_f}{\llax}{\expr_b}{\modeu_b}{\typ_b}
+  \\
+  \tjudgment{\datadecls}{\typ_x}
+  \\
+  \nonspecfunctionmodes{\mode_f}{\modeu_x}{\modeu_b}{\typ_b}
+}{
+  \ejudgment{\datadecls}{\heaptyp}{\envn\penv}{\envn\xenv}{\mode}{\laxity}{(\exprfun{\mode_f}{\once}{\lifetime}{x}{\modeu_x}{\typ_x}{\expr_b})}{\modu{\mode_f}{\shared}}{(\typfun{\mode_f}{\once}{\lifetime}{\modeu_x}{\typ_x}{\modeu_b}{\typ_b})}
+}
+}
+
+\ifextended
+
+\begin{flushleft}{\bf Well-formed types} $\trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typ}$ \end{flushleft}
+{\small
+$
+\trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typint}
+$
+\;\;\;\;\;\;\;\;
+$
+\trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typunit}
+$
+\;\;\;\;\;\;\;\;
+$
+\trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typnever}
+$
+\;\;\;\;\;\;\;\;
+$
+\inferrule{
+  \trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typ}
+}{
+  \trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typpermi{\typ}}
+}
+$
+\;\;\;\;\;\;\;\;
+\inferrule{
+  \trjudgment{\datadecls}{\datadecls_r, \datadecls_p}{\varnothing}{\typ}
+}{
+  \trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typopt{\typ}}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \datadecls, \datadecls_r = \ldots, \declstruct{\structname}{\ldots}, \ldots
+}{
+  \trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\structname}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \trjudgment{\datadecls}{\datadecls_r, \datadecls_p}{\varnothing}{\typ_1}
+  \\
+  \trjudgment{\datadecls}{\datadecls_r, \datadecls_p}{\varnothing}{\typ_2}
+  \\
+  \isunrestricted{\modeu_2}{\typ_2}
+}{
+  \trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typfun{\exec}{\callability}{\lifetime}{\modeu_1}{\typ_1}{\modeu_2}{\typ_2}}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \prf \modeless \modeof{\modeu_1}
+  \\
+  \prf \modeless \modeof{\modeu_2}
+  \\
+  \trjudgment{\datadecls}{\varnothing}{\varnothing}{\typ_1}
+  \\
+  \trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typ_2}
+  \\
+  \isunrestricted{\modeu_2}{\typ_2}
+}{
+  \trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typfun{\prf}{\callability}{\lifetime}{\modeu_1}{\typ_1}{\modeu_2}{\typ_2}}
+}
+\medskip\;\;\;\;\;\;\;\;
+\inferrule{
+  \trjudgment{\datadecls}{\varnothing}{\varnothing}{\typ_1}
+  \\
+  \trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typ_2}
+}{
+  \trjudgment{\datadecls}{\datadecls_r}{\datadecls_p}{\typfun{\spec}{\many}{\static}{\spec}{\typ_1}{\spec}{\typ_2}}
+}
+
+}
+\fi
+
+\caption{Type Checking Rules, continued}
+\label{fig:formal:typing2}
+\end{figure}
+
+\ifextended
+\begin{figure}
+\begin{flushleft}{\bf Evaluation context} $\efill{\expr}$\end{flushleft}
+{\small
+
+\begin{tabular}{lrrl}
+& $ \ectx $ & ::= & $
+  \ehole
+  \sep \ectx_1 + \expr_2
+  \sep \val_1 + \ectx_2
+  \sep \exprcrashnever{\ectx}
+  \sep \exprhwrite{\ectx}
+  \sep \exprpdata{\ectx}
+  $ \\
+  & & $ \mid $ & $
+  \exprpreadi{\ectx}
+  \sep \exprpwritei{\ectx}{\expr_p}
+  \sep \exprpwritei{\val}{\ectx}
+  \sep \exprdrop{\ectx}
+  \sep \exprcopy{\ectx}
+  $ \\
+  & & $ \mid $ & $
+  \exprseq{\ectx_1}{\expr_2}
+  \sep \exprlet{\mode}{x}{\ectx_1}{\expr_2}
+  \sep \exprsome{\ectx}{\typ}
+  \sep \exprifsome{x}{\ectx}{\expr_2}{\expr_3}
+  $ \\
+  & & $ \mid $ & $
+  \exprstruct{\structname}{\val_1,\ldots,\val_i,\ectx_j,\expr_k,\ldots,\expr_n}
+  \sep \exprletstruct{\structname}{x_1,\ldots,x_n}{\ectx_0}{\expr_b}
+  \sep \exprapp{\ectx_1}{\expr_2}
+  \sep \exprapp{\val_1}{\ectx_2}
+  $ \\
+\end{tabular}
+
+}
+\begin{flushleft}{\bf Evaluation rules} $(\heapval, \expr) \fullstep (\heapval', \expr')$ (implicitly in a context $\datadecls$)\end{flushleft}
+{\small
+
+\[
+\inferrule{
+  \expr\step\expr'
+}{
+  (\heapval, \expr) \step (\heapval, \expr')
+}
+\;\;\;\;\;\;\;\;
+\inferrule{
+  (\heapval, \expr) \step (\heapval', \expr')
+}{
+  (\heapval, \efill{\expr})\fullstep(\heapval', \efill{\expr'})
+}
+\]
+
+\[
+\inferrule{
+  i_3 = \textrm{sum of } i_1, i_2
+}{
+  i_1 + i_2 \step i_3
+}
+\;\;\;\;\;\;\;\;
+\inferrule{
+  \defjudgment{\datadecls}{\typ}{\val}
+}{
+  \exprdefault{\typ} \step \val
+}
+\]
+
+\[
+(\heapval, \exprhdata) \step (\heapval, \heapval)
+\;\;\;\;\;\;\;\;
+(\heapval, \exprhread) \step (\heapval, \heapval)
+\;\;\;\;\;\;\;\;
+(\heapval, \exprhwrite{\val}) \step (\val, \exprunit)
+\]
+
+\[
+\exprpdata{\exprpermi{\val}} \step \val
+\;\;\;\;\;\;\;\;
+\exprpreadi{\exprpermi{\val}} \step \val
+\]
+
+\[
+\exprpwritei{\val'}{\exprpermi{\val}} \step \exprpermi{\val'}
+\]
+
+\[
+\exprdrop{\val} \step ()
+\;\;\;\;\;\;\;\;
+\exprcopy{\val} \step \val
+\;\;\;\;\;\;\;\;
+\exprseq{\exprunit}{\expr_2} \step \expr_2
+\;\;\;\;\;\;\;\;
+\exprlet{\mode}{x}{\val_1}{\expr_2} \step \subst{\expr_2}{x}{\val_1}
+\]
+
+\[
+\exprifsome{x}{\exprnone{\typ}}{\expr_2}{\expr_3} \step \expr_3
+\]
+
+\[
+\exprifsome{x}{\exprsome{\val}{\typ}}{\expr_2}{\expr_3} \step \subst{\expr_2}{x}{\val}
+\]
+
+\[
+\exprletstruct{\structname}{x_1,\ldots,x_n}{\exprstruct{\structname}{\val_1,\ldots,\val_n}}{\expr_b}
+\step \msubst{\expr_b}{x_1}{\val_1}{x_n}{\val_n}
+\]
+
+\[
+\exprapp{(\exprfun{\mode}{\callability}{\lifetime}{x}{\modeu_x}{\typ_x}{\expr_b})}{\val_x} \step \subst{\expr_b}{x}{\val_x}
+\]
+
+$ $
+
+(Note: $\exprcrashnever{\exprbottom}$ does not step.  By not stepping, it ``crashes''.)
+
+}
+
+\caption{Evaluation Rules}
+\label{fig:formal:evaluation}
+\end{figure}
+
+
+\begin{figure}
+\begin{flushleft}{\bf Default values} $\defjudgment{\datadecls}{\typ}{\val}$\end{flushleft}
+{\small
+
+\[
+\defjudgment{\datadecls}{\typint}{0}
+\;\;\;\;\;\;\;\;
+\defjudgment{\datadecls}{\typunit}{\exprunit}
+\;\;\;\;\;\;\;\;
+\defjudgment{\datadecls}{\typnever}{\exprbottom}
+\]
+
+\[
+\inferrule{
+  \defjudgment{\datadecls}{\typ}{\val}
+}{
+  \defjudgment{\datadecls}{\typpermi{\typ}}{\exprpermi{\val}}
+}
+\;\;\;\;\;\;\;\;
+\defjudgment{\datadecls}{\typopt{\typ}}{\exprnone{\typ}}
+\]
+
+\[
+\inferrule{
+  \datadecls = \ldots, \declstruct{\structname}{\utyp{\mode_1}{\typ_1},\ldots,\utyp{\mode_n}{\typ_n}}, \ldots
+  \\
+  \defjudgment{\datadecls}{\typ_1}{\val_1}
+  \\
+  \ldots
+  \\
+  \defjudgment{\datadecls}{\typ_n}{\val_n}
+}{
+  \defjudgment{\datadecls}{\structname}{\exprstruct{\structname}{\val_1,\ldots,\val_n}}
+}
+\]
+
+\[
+\defjudgment{\datadecls}
+  {(\typfun{\mode}{\callability}{\lifetime}{\modeu_1}{\typ_1}{\modeu_2}{\typ_2})}
+  {(\exprfun{\mode}{\callability}{\lifetime}{x}{\modeu_1}{\typ_1}{\exprdefault{\typ_2}})}
+\]
+
+}
+\begin{flushleft}{\bf Copyable types} $\cjudgment{\datadecls}{\mode}{\typ}$\end{flushleft}
+{\small
+
+\[
+\cjudgment{\datadecls}{\spec}{\typ}
+\;\;\;\;\;\;\;\;
+\cjudgment{\datadecls}{\mode}{\typint}
+\;\;\;\;\;\;\;\;
+\cjudgment{\datadecls}{\mode}{\typunit}
+\;\;\;\;\;\;\;\;
+\cjudgment{\datadecls}{\mode}{\typnever}
+\]
+
+\[
+\inferrule{
+  \datadecls = \ldots, \declstruct{\structname}{\utyp{\mode_1}{\typ_1},\ldots,\utyp{\mode_n}{\typ_n}}, \ldots
+  \\
+  \cjudgment{\datadecls}{\mode_1}{\typ_1}
+  \\
+  \ldots
+  \\
+  \cjudgment{\datadecls}{\mode_n}{\typ_n}
+}{
+  \cjudgment{\datadecls}{\mode}{\structname}
+}
+\]
+
+\[
+\inferrule{
+  \cjudgment{\datadecls}{\mode}{\typ}
+}{
+  \cjudgment{\datadecls}{\mode}{\typopt{\typ}}
+}
+\;\;\;\;\;\;\;\;
+  \cjudgment{\datadecls}{\mode}{(\typfun{\mode_f}{\many}{\lifetime}{\modeu_1}{\typ_1}{\modeu_2}{\typ_2})}
+\]
+
+}
+\caption{Additional Rules}
+\label{fig:formal:additional}
+\end{figure}
+
+\fi
+

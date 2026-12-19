@@ -1,0 +1,77 @@
+
+
+\begin{figure}
+\noindent\begin{minipage}{.48\textwidth}
+\begin{lstlisting}[language=Verus,style=VerusLineNos]
+struct InvCell<T> { /* ... */ }
+
+impl InvCell<T> {
+    // Well-formedness of the InvCell
+    #[spec] pub fn wf(&self) -> bool;
+
+    // Boolean predicate indicating the values allowed to be stored.
+    #[spec] pub fn inv(&self, val: T) -> bool;
+
+    // Construct a new InvCell, with initial value `val` and invariant given by `f`.
+    #[exec] pub fn new(val: T, #[spec] f: impl Fn(T) -> bool) -> Self {
+        requires(f(val));
+        ensures(|cell: Self| cell.wf() && forall(|t: T| f(t) == cell.inv(t)));
+        /* ... */
+    }
+\end{lstlisting}
+\end{minipage}
+\hfill\begin{minipage}{.48\textwidth}
+\begin{lstlisting}[language=Verus,style=VerusLineNos,firstnumber=17]
+    // Write to the cell and return the old value.
+    #[exec] pub fn replace(&self, val: T) -> T {
+        requires(self.wf() && self.inv(val)); %*\clnum\label{clnum:invcell:replace:pre}*
+        ensures(|old_val: T| self.inv(old_val));
+        /* ... */
+    }
+
+    // Read the current value of the cell.
+    #[exec] pub fn get(&self) -> T
+        where T: Copy
+    {
+        requires(self.wf());
+        ensures(|val: T| self.inv(val));  %*\clnum\label{clnum:invcell:get:post}*
+        /* ... */
+    }
+}
+\end{lstlisting}
+\end{minipage}
+    \caption{
+        \label{fig:inv-cell-api}
+        API and specification for \texttt{InvCell<T>}.
+    }
+\end{figure}
+
+\section{支持内部可变性} \label{sec:interior-mutability}
+
+内部可变性是 Rust 的一种模式：即使数据类型 \verb`X` 通过引用类型 \verb`&X` 被共享，其内容（即“内部”）仍可被修改。
+由于 \verb`&` 本应是“不可变”引用，内部可变性看起来与 Rust 类型系统的核心原则相冲突；事实上，内部可变性只有在受到适当限制时才是健全的。
+Rust 标准库提供了若干具有内部可变性的类型，例如 \verb`Cell`、\verb`RefCell`、\verb`RwLock`，每种类型都提供一组不同的限制和特性。例如，\verb`Cell` 不能跨线程共享，而 \verb`RwLock` 是线程安全的，但会承担作为锁的全部开销。
+支持内部可变性的最灵活的 Rust 数据类型是 \verb`UnsafeCell`，上述类型均在其之上实现。%on top in Rust's standard library.
+由于 \verb`UnsafeCell` 没有任何限制，因此——顾名思义——它\emph{并不}普遍安全，使用它的实现必须格外小心。
+
+在 \verus 中为这类类型提供安全且正确的版本颇具挑战性，因为在我们的 SMT 编码中，类型为 \verb`&T` 的值始终被视为不可变的。因此，为了处理任何类似 \verb`Cell` 的数据类型，我们对 \verb`&Cell<T>` 的 SMT 表示不能包含对其可变“内部”\verb`T` 的编码。那么，我们如何能够验证那些需要对这一内部进行推理的程序？
+
+\verus 开发者可以使用两大类策略：
+\begin{enumerate}
+  \item 使用线性幽灵状态来表示单元的内容，类似于线性幽灵状态表示指针所指向的值的方式。
+  \item 完全避免“跟踪”内部值。相反，当读取内部值时，将结果建模为实际上是非确定性的，
+      可能使用不变量来限制可以存储在内部的值集合。
+\end{enumerate}
+\verus 提供支持这两种风格的原语和额外的经过验证的库，用户可以根据需要混合搭配使用。
+
+第一种策略是我们的原语 \verb`PCell`（“带权限的 \verb`Cell`”）所采用的策略。
+正如 \verb`PPtr` 是我们对 Rust 原始指针的安全替代方案一样，
+\verb`PCell` 是我们对 \verb`UnsafeCell` 的安全替代方案。
+\verb`PCell` 使用一种幽灵权限机制，其 API 和规约与 \verb`PPtr` 类似，使我们能够跟踪权限对象上的内部值。
+
+第二种策略的典型代表是 Verus 标准库中的类型 \verb`InvCell`（\autoref{fig:inv-cell-api}），它提供了一个类似 \verb`Cell` 的接口，并允许用户将不变量指定为值上的布尔谓词。每当用户向该单元写入时，必须证明所写入的值满足该不变量~\clref{clnum:invcell:replace:pre}；而当用户从中读取时，会获得一个任意值，并且可以\emph{假定}该值满足该不变量~\clref{clnum:invcell:get:post}。我们将在下一节中先说明这种机制为何有用，然后讨论 \verb`InvCell` 本身如何基于更低层的不变量原语进行验证。
+
+\input{example-memoize}
+
+\input{example-inv-cell-proof}
+

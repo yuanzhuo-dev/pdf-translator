@@ -1,0 +1,116 @@
+% !TEX root = paper.tex
+
+\subsection{使用线性类型简化验证条件}\label{sec:encoding}
+
+在存在可变性的情况下，变量绑定的潜在别名问题会使验证~\cite{on-the-frame-problem}复杂化，
+因为它需要显式地对内存进行推理，以确定每条程序语句的潜在影响。给定两个绑定\verb`p`和\verb`q`、一个关于从\verb`p`可达数据的谓词\verb`P(p)`，
+以及一条语句\verb`S[q]`，该语句会修改从\verb`q`可达的某个内存位置，
+如果在\verb`S[q]`之前\verb`P(p)`为真，那么只要从\verb`p`和\verb`q`可达的所有内存位置
+互不相交，就能保证\verb`S[q]`之后\verb`P(p)`仍然为真。
+Verus 依靠 Rust 的“借用检查器”所强制执行的属性来避免显式的内存推理：在编码\verb`proof`和\verb`exec`函数体时，
+Verus 将与唯一所有绑定关联的数据视为不可变值。
+可变绑定通过向不可变的 SMT 常量进行单次静态赋值来表示，
+每次修改之后进行一次赋值。
+我们通过一个例子来讨论 Verus 的编码策略。
+
+\begin{figure}
+\makebox[0pt][l]{%
+  \raisebox{-\totalheight}[0pt][0pt]{%
+    \includegraphics{encoding-example-overlay}}}%
+\makebox[0pt][l]{%
+  \raisebox{-\totalheight}[0pt][0pt]{%
+  \begin{tikzpicture}[remember picture,overlay]
+  \node[outer sep=0pt,inner sep=0pt] at (34em, -19.3em) {\lstinline[style=Verus]|VC: swap\_odd requires|};
+          \node[outer sep=0pt,inner sep=0pt] at (31.7em, -22.9em) {\lstinline[style=Verus]|VC: assert(is\_odd(v) && is\_odd(w))|};
+  \end{tikzpicture}%
+    }}%
+\begin{subfigure}[t]{.38\textwidth}
+\vspace{.4em}
+\begin{lstlisting}[language=Verus,style=VerusLineNos]
+#[spec] fn is_odd(n: int) -> bool {
+    n % 2 == 1
+}
+
+\end{lstlisting}
+\vspace{.1em}
+\begin{lstlisting}[language=Verus,style=VerusLineNos,firstnumber=5]
+fn swap_odd(a: &mut u64, b: &u64) {
+    requires((*old(a) as int + *b as %*\\*int) < u64::MAX &&
+        is_odd(*b as int));
+    ensures(is_odd(*a as int) ==
+        !is_odd(*old(a) as int));
+    *a = *a + *b;
+}
+
+\end{lstlisting}
+\vspace{3.3em}
+\begin{lstlisting}[language=Verus,style=VerusLineNos,firstnumber=13]
+fn main() {
+    let mut v = 0;
+    let w = 3;
+    swap_odd(&mut v, &w);
+    assert(is_odd(v) && is_odd(w));
+}
+\end{lstlisting}
+    \caption{Source of example}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{.61\textwidth}
+    \begin{lstlisting}[style=VerusLineNos]
+(declare-fun is_odd.? (Poly) Bool) %*\lclnum\label{lclnum:smt:is-odd-decl}*
+(assert (=> (forall ((n@ Poly)) %*\lclnum\label{lclnum:smt:is-odd-axiom}*
+  (= (is_odd.? n@) (= (mod (%I n@) 2) 1)) %*\lclnum\label{lclnum:smt:is-odd-defn}*
+...
+(declare-fun req%swap_odd. (Int Int) Bool) %*\lclnum\label{lclnum:smt:swap_odd-req}*
+(assert (forall ((pre%a@ Int) (b@ Int))
+  (= (req%swap_odd. pre%a@ b@)
+    (and
+      (< (+ pre%a@ b@) 18446744073709551615)
+      (is_odd.? (I b@))))))
+...
+(declare-fun ens%swap_odd. (Int Int Int) Bool) %*\lclnum\label{lclnum:smt:swap_odd-ens}*
+(assert (forall ((pre%a@ Int) (a@ Int) (b@ Int))
+  (= (ens%swap_odd. pre%a@ a@ %*\lclnum\label{lclnum:smt:swap_odd-req-pre}* b@) (and
+    (uInv 64 a@) %*\lclnum\label{lclnum:smt:swap_odd-uInv}*
+    (= (is_odd.? (I a@)) (not (is_odd.? (I pre%a@))))))))
+...
+(push)
+(declare-const v@0 Int) (declare-const v@1 Int)
+(declare-const w@ Int)
+(assert (not %*\lclnum\label{lclnum:smt:falsifies}*
+  (=> (= v@0 0) (=> (= w@ 3)
+    (and
+      (req%swap_odd. v@0 w@) %*\lclnum\label{lclnum:smt:main-req-vc}*
+      (=> (uInv 64 v@1)
+        (=> (ens%swap_odd. v@0 v@1 w@)
+          (and (is_odd.? (I v@1)) (is_odd.? (I w@)))) %*\lclnum\label{lclnum:smt:main-assert-vc}*
+    ))))))
+(pop)
+\end{lstlisting}
+\caption{SMT-LIB encoding of the verification conditions for \texttt{main}.}
+\end{subfigure}
+    \caption{A simple example program and relevant parts of its encoding in Z3. The SMTLIB encoding
+    has been slightly simplified to aid readability, but without compromising accuracy. In particular,
+    we rename the constants, and we elide the patterns chosen for quantifier instantiation in Z3~\cite{e-matching},
+    some temporary variables used to optimize the SMT encoding, and some facilities for error reporting.} \label{fig:encoding-example}
+\end{figure}
+
+\autoref{fig:encoding-example} 展示了一个简单程序，以及 Verus 如何将其编码为 SMT-LIB~\cite{smtlib}，即 Z3 的输入。
+首先让我们略去一些使图显得杂乱的样板内容。
+函数 \verb`%I`、\verb`I` 和排序 \verb`Poly` 经常出现。它们属于 Verus 的多态编码机制的一部分，
+该机制受 Boogie\cite{poly-boogie} 启发。函数 \verb`I` 是从 \verb`Int` 到 \verb`Poly` 的转换，其中 \verb`Poly` 是表示多态类型的 Z3 排序，而 \verb`%I` 是从 \verb`Poly` 到 \verb`Int` 的转换。由于与 Z3 的量词实例化的交互，\verb`spec` 函数参数始终为 \verb`Poly`。
+\verb`uInv 64` \clref{lclnum:smt:swap_odd-uInv} 是一个类型不变量，它将 SMT \verb`Int`
+类型限制到 Rust 的 \verb`u64` 机器类型的范围内。
+
+在 SMT-LIB 中，函数通过构造公理来定义（例如 \clref{lclnum:smt:is-odd-axiom}），这些公理将其声明（例如 \clref{lclnum:smt:is-odd-decl}）与其定义（例如 \clref{lclnum:smt:is-odd-defn}）关联起来。Verus 的 \verb`spec` 旨在紧密匹配 SMT 逻辑，从而能够直接编码 \verb`is_odd`~\clref{lclnum:smt:is-odd-defn}。类似地，表示 \verb`swap_odd` 的前置条件和后置条件的 SMT 函数（分别为 \verb`req%swap_odd.` \clref{lclnum:smt:swap_odd-req} 和 \verb`ens%swap_odd.` \clref{lclnum:smt:swap_odd-ens}）与其对应的 \verb`spec` 模式 Verus 代码紧密匹配。可变引用 \verb`a: &mut u64` 被表示为一对常量 \verb`pre%a@` 和 \verb`a@` \clref{lclnum:smt:swap_odd-req-pre}，它们分别表示初始值和最终值。不可变引用（\verb`b: &u64`）被表示为单个常量 \verb`b@`。得益于借用检查器的保证，引用类型（\verb`&mut` 和 \verb`&`）不需要特殊处理：例如，参数 \verb`a` 和 \verb`b` 不能互为别名，因为指向同一数据的可变引用和不可变引用不能同时存在。
+
+最后一个 SMT-LIB 片段是 \verb`main` 函数及其相关验证条件的编码。
+与其他工具一样，Verus 将其证明搜索编码为对 Z3 的查询，以寻找一个对常量的赋值，使得 \clref{lclnum:smt:falsifies} 验证条件为假：\verb`unsat` 结果就是该赋值不存在的证明，即验证成功。
+常量 \verb`v@0` 和 \verb`v@1` 分别表示在调用 \verb`swap_odd` 之前和之后绑定 \verb`v` 的值，而 \verb`w` 表示不可变绑定 \verb`w`。
+对 \verb`swap_odd` 的调用以模块化方式编码，并带有一个用于检查其前置条件 \clref{lclnum:smt:main-req-vc} 的验证条件。
+
+对 \verb`ens%swap_odd.` 的另一次调用会将其后置条件作为前提，引入到该函数中所有后续的验证条件中。
+得益于 Rust 的线性类型系统，这里无需显式地对堆建模：\verb`swap_odd` 的两个参数保证指向不同的内存区域。
+最后，\verb`assert` 被编码为验证条件 \clref{lclnum:smt:main-assert-vc} 的一部分。
+
+

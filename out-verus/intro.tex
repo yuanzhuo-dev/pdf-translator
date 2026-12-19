@@ -1,0 +1,75 @@
+% !TEX root = paper.tex
+
+\section{引言}
+
+Rust 编程语言~\rust{}将线性类型带入了主流。
+Rust 精密的类型系统融合了线性类型与借用，
+使得无需垃圾回收也能以类型安全的方式编写底层系统代码。
+这使 Rust 成为开发既需要高性能又需要高保障的底层软件时颇具吸引力的语言，
+并且过去几年中 Rust 在系统编程领域迅速获得了认可~\cite{rustandroid, rustlinux}。
+
+然而，即便类型安全的代码也仍可能包含损害程序安全性和可靠性的错误。此外，使用 Rust 的系统程序员有时会借助不安全代码（通过 Rust 的 \verb`unsafe` 关键字）来实现那些不符合 Rust 线性性约束的编程风格；例如，在 Rust 中编码双向链表就很别扭，因为反向链接违反了线性性。
+
+形式化验证有望证明关于 Rust 程序的更深层次性质，包括那些原本需要 unsafe Rust 特性的底层代码的性质。因此，我们引入了 \verus{}，这是一个基于 SMT 的 Rust 代码验证工具。基于 SMT 的验证可以帮助 Rust 克服其严格类型纪律的限制，使得安全地表达诸如双向链表之类的底层代码，或为并发代码提供读写锁的安全实现成为可能。
+
+同样重要的是，我们认为 Rust 的线性类型系统有助于使基于 SMT 的验证更加容易，将诸如并发分离逻辑~\cite{DBLP:conf/lics/Reynolds02,DBLP:journals/tcs/OHearn07}等子结构逻辑的能力引入基于 SMT 的推理。特别地，我们展示了线性幽灵权限的使用，这些权限使程序能够对特定资源采取特定操作，例如写入某个内存位置。由于这些权限是线性的，它们能够以分离逻辑公式追踪资源状态的方式，追踪资源不断演变的状态。由于这些权限是幽灵的，它们仅存在于类型检查和验证期间，并且不会对编译后的可执行代码施加任何开销。
+
+为了利用 Rust 的类型系统检查线性幽灵权限，\verus 使用 Rust 来表达规约和证明，并对证明运行 Rust 的线性检查和借用检查。通过将同一种语言用于规约、证明和可执行代码，\verus 追随了早期将证明与编程相结合的框架的脚步，例如 Coq~\cite{coq}、Dafny~\cite{DBLP:conf/lpar/Leino10}、\fstar~\cite{mumon} 和 Lean~\cite{lean2015}。然而，这些系统从一开始就是为验证而设计的，而 Rust 则纯粹是作为编程语言设计的。因此，确保 \verus 在证明和规约中允许使用的 Rust 子集作为证明语言是健全的，这一点很重要。
+
+特别是，我们需要确保证明能够终止，并且规约中使用的函数是纯粹的数学函数，而可执行代码可能包含无限循环、具有非确定性或产生副作用。在像 Rust 这样包含递归类型、高阶函数和类型类（trait）的语言中，终止性可能尤其微妙：例如，如果不对递归类型定义施加正性限制，这些特性组合起来就可以编码非终止。尽管如此，我们希望只对规约和证明限制递归类型，而不对可执行代码进行限制，这与 Coq、Dafny 和 Lean 限制所有递归类型不同。
+
+为了强制区分规约、证明和可执行代码，\verus 引入了一个模式系统，将所有代码分类为规约、证明或可执行代码，其中规约和证明代码会进行终止性检查。三种模式的代码都会进行类型检查；证明和可执行代码会进行线性性和借用检查；只有可执行代码会被编译为机器码。我们使用一个受 Rust 启发的小型 lambda 演算来形式化该模式系统，证明了所有良类型表达式的保持性和进展性，以及所有规约和证明表达式的终止性（\autoref{sec:formalization}）。
+
+\verus 目前支持大量证明特性以及普通 Rust 特性的很大一个子集：
+\begin{itemize}
+\item Rust 的有限范围整数（i32、u32 等），以及用于规约和证明的无限范围整数（int、nat）
+\item 递归代数数据类型（结构体和枚举），包括相互递归、模式匹配和模式匹配守卫
+\item 可变变量、while 循环和 return 语句
+\item 递归规约函数和归纳证明，包括相互递归和字典序递减子句
+\item 通过借用传递函数参数（\verb`&` 和 \verb`&mut` 两者）
+\item 结构体上的生命周期参数
+\item 泛型（参数化多态），并支持简单 trait（类型类）
+\item 规约中的一等函数（Rust 闭包）
+\item 具有公有和私有定义的模块
+\item 前置条件、后置条件和循环不变量
+\item 量词（forall、exists、choose），既支持自动也支持手动选择 SMT 触发器，并集成量词性能分析以诊断验证性能问题
+\item 程序员通过有选择地隐藏和公开规约函数定义来控制 SMT 性能，包括控制递归函数的展开
+\item 支持位向量推理和通过计算进行证明
+\item 字符串和字符
+\item 用于规约的类型库，包括序列、集合和映射
+\item 底层指针推理
+\item 并发和状态机
+\end{itemize}
+
+Verus 还能处理一些需要 \texttt{unsafe} 的情况。
+例如，Verus 能够验证原始指针和不安全单元的使用，这对于某些低级指针推理、锁实现以及内部可变性用例很有用。
+正如我们将看到的，\verus 对线性幽灵状态的支持对于这种支持至关重要。
+不过请注意，Verus 并不试图为 Rust 的指针建立完整的别名和来源模型；我们针对“原始指针”的简化模型只处理那些指向全局堆的指针。
+
+
+
+一些功能仍然缺失，特别是对多个 crate 的分别验证以及返回可变引用的函数的支持。
+然而，我们认为支持 crate 和其他各种 Rust 功能只是工程问题，
+而支持返回可变引用的函数可以遵循早期研究（\autoref{sec:related}），
+即 Prusti~\cite{DBLP:conf/nfm/AstrauskasBFGMM22}、
+RustHorn~\cite{DBLP:conf/esop/0002T020}、
+Creusot~\cite{denis:hal-03737878}
+和 Aeneas~\cite{DBLP:journals/pacmpl/HoP22} 的工作。
+
+无论如何，本文不会关注 \verus 所支持的全部特性，而是聚焦于最具新颖性的贡献：
+\begin{enumerate}
+\item 在证明中使用 Rust 的线性与借用检查
+\item 基于线性、借用与 SMT 求解相结合，对操作指针的 Rust 代码和并发的 Rust 代码进行验证
+\item 一个用于强制实施规约、证明与可执行代码各自不同性质的模式系统
+\item 对模式系统的形式化，包括对线性与借用的检查
+\end{enumerate}
+
+本文的其余部分
+通过示例介绍 \verus{}（\autoref{sec:design}）；
+讨论如何处理 unsafe 代码（\autoref{sec:unsafe}）；
+将 \verus 应用于基于指针的代码（包括一个双向链表，\autoref{sec:linear-ghost}）、
+内部可变性（\autoref{sec:interior-mutability}），
+以及并发代码（\autoref{sec:concurrency}）；
+讨论 Verus 的实现（\autoref{sec:implementation}）、
+用户体验（\autoref{sec:user-experience}）与局限性（\autoref{sec:limitations}）；
+并给出一个带有模式、线性与借用的形式化 lambda 演算的语法、语义与证明（\autoref{sec:formalization}）。

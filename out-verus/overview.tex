@@ -1,0 +1,175 @@
+% !TEX root = paper.tex
+
+\section{\verus 通过示例} \label{sec:design}
+
+本节通过一个计算斐波那契数的简单示例来介绍 \verus 的基本特性，该示例展示在 \autoref{listing:fibonacci} 中。
+该示例由一组用 Rust 编写的函数组成。
+每个函数都使用 Rust 的 \verb`#[...]` 属性语法进行标注，以表明该函数是可执行代码（\verb`#[exec]`）、证明代码（\verb`#[proof]`）还是规约代码（\verb`#[spec]`）。
+我们将 \verb`exec`、\verb`proof` 和 \verb`spec` 称为模式；\autoref{fig:modes} 总结了这三种模式的性质。
+
+\begin{figure}
+
+\noindent\begin{minipage}{.5\textwidth}
+
+\begin{lstlisting}[language=Verus,style=VerusLineNos]
+#[spec] fn fibo(n: nat) -> nat {
+    decreases(n); %*\clnum\label{clnum:fibo:fibo-decreases}*
+    if n == 0 { 0 }
+    else if n == 1 { 1 }
+    else { fibo(n - 2) + fibo(n - 1) }
+}
+
+#[proof] fn lemma_fibo_is_monotonic(i:nat, j:nat) { 
+    requires(i <= j); %*\clnum\label{clnum:fibo:requires-clause}*       %* \codemarker{spec}*
+    ensures(fibo(i) <= fibo(j)); %*\clnum\label{clnum:fibo:ensures-clause}*       %* \codemarker{spec}*
+    decreases(j - i); %*\clnum\label{clnum:fibo:decreases-clause}*       %* \codemarker{spec}*
+
+    if (i < 2 && j < 2) || i == j {
+    } else if i == j - 1 {
+        reveal_with_fuel(fibo, 2); %*\clnum\label{clnum:fibo:reveal}*
+        lemma_fibo_is_monotonic(i, j - 1); %*\clnum\label{clnum:fibo:lemma-monotonic-induct}*
+    } else {
+        lemma_fibo_is_monotonic(i, j - 1);
+        lemma_fibo_is_monotonic(i, j - 2);
+    }
+}
+
+#[spec] fn fibo_fits_u64(n: nat) -> bool {
+    fibo(n) <= u64::MAX
+} 
+\end{lstlisting}
+\end{minipage}\hfill
+\noindent\begin{minipage}{.5\textwidth}
+
+\begin{lstlisting}[language=Verus,style=VerusLineNos,firstnumber=26]
+#[exec] fn fibo_impl(n: u64) -> u64 {
+    requires(fibo_fits_u64(n)); %*\clnum\label{clnum:fibo:requires-clause-impl}*       %* \codemarker{spec}* 
+    ensures(|result: u64| result == fibo(n));%*\clnum\label{clnum:fibo:ensures-clause-impl}*       %* \codemarker{spec}* 
+
+    if n == 0 { return 0; } 
+    let mut prev: u64 = 0;
+    let mut cur: u64 = 1;
+    let mut i: u64 = 1;
+    while i < n {
+        invariant([ %*\clnum\label{clnum:fibo:invariant-clause}*       %* \codemarker{spec}* 
+            0 < i && i <= n,
+            fibo_fits_u64(n as nat),
+            fibo_fits_u64(i as nat),
+            cur == fibo(i),
+            prev == fibo(i as nat - 1),
+        ]);
+        let new_cur = cur + prev;
+        prev = cur;
+        cur = new_cur;
+        assert(prev == fibo(i as nat)); %*\clnum\label{clnum:fibo:fibo-impl-assert}*       %* \codemarker{proof}*
+        i = i + 1;
+        lemma_fibo_is_monotonic(i, n); %*\clnum\label{clnum:fibo:fibo-impl-lemma}*       %* \codemarker{proof}*
+    }
+    cur
+}
+\end{lstlisting}
+\end{minipage}
+\caption{A proof of correctness of a function computing the n-th
+Fibonacci number. We use circled letters, similar to \protect\circled{Z},
+to mark points of interest in the code. The markers \protect\inlinecodemarker{spec} and
+\protect\inlinecodemarker{proof} indicate specification and proof mode code respectively
+when it differs from the mode of the function.}
+\label{listing:fibonacci}
+\end{figure}
+
+在 \verus 中，规约和证明本身就是 Rust 代码，直接使用 Rust 的解析器解析，并使用 Rust 的类型检查器检查。这避免了系统程序员学习一门单独验证语言的需要，使验证更易上手、更方便。它还允许规约和证明利用 Rust 的特性，例如递归函数、算术、代数数据类型、模式匹配、模块、闭包、trait 等。为了健全性，\verus 对规约和证明可以使用的特性施加了一些限制。特别地，规约必须是确定性的，并且递归的 \verb`spec` 函数和递归的 \verb`proof` 函数必须终止。
+
+扩展了 Rust 编译器的 \verus 工具会在代码编译为机器码之前擦除所有幽灵代码（所有规约和证明）。在示例中，\verb`lemma_fibo_is_monotonic`、\verb`fibo` 和 \verb`fibo_fits_u64` 都会在编译前被擦除。此外，可执行函数 \verb`fibo_impl` 的函数体内还包含少量规约和证明（\clref{clnum:fibo:requires-clause-impl}、\clref{clnum:fibo:ensures-clause-impl}、\clref{clnum:fibo:invariant-clause}、\clref{clnum:fibo:fibo-impl-assert}、\clref{clnum:fibo:fibo-impl-lemma}），而这些幽灵代码也会被擦除。
+
+\verus 将前置条件和后置条件编码为对 \verus 库函数的调用，这些函数分别命名为 \verb`requires` 和 \verb`ensures`。
+后置条件可以引用返回值；
+为此，ensures 函数接受一个 Rust 闭包，该闭包为返回值声明一个名称。
+（在 Rust 中，一等函数被称为闭包，其语法为 ``\verb`|...parameters...| body`''。）
+该示例使用后置条件来证明可执行函数 \verb`fibo_impl` 计算出的结果与 \verb`fibo` 函数中第 $n$\textsuperscript{ 个} Fibonacci 数的数学定义相同：\verb`ensures` 子句~\clref{clnum:fibo:ensures-clause-impl} 为 \verb`fibo_impl` 确立了该后置条件。由于返回值是有界的 64 位无符号整数，\verb`fibo_impl` 只能接受满足以下条件的参数 \verb`n`：第 n 个 Fibonacci 数能够容纳于返回值的类型中——这一点由 \verb`requires` 子句~\clref{clnum:fibo:requires-clause-impl} 确立。
+注意，\verus 用两种新的整数类型扩展了 Rust 的类型系统：\verb`int`（数学整数 $\mathbb{Z}$）和 \verb`nat`（自然数 $\mathbb{N}$），以便规约和证明能够讨论任意整数。
+然而，可执行代码仅限于 Rust 的有限宽度整数类型（如 \verb`u64`），因为 \verb`int` 和 \verb`nat` 无法编译为机器码。
+
+为帮助证明后置条件，\verb`fibo_impl` 函数使用循环不变量 \clref{clnum:fibo:invariant-clause}，其中包含一个子句列表，这些子句在每次循环迭代前后都必须成立。给定前置条件、后置条件和循环不变量，\verus 使用标准的最弱前置条件推理~\cite{DBLP:journals/cacm/Dijkstra75}来为 \verb`fibo_impl` 生成验证条件。然后，它将该验证条件发送给 Z3 SMT 求解器~\cite{z3}。
+
+在许多情况下，SMT 求解器可以完全自动地证明验证条件。
+在其他情况下，证明可能需要超出 SMT 求解器能力的推理。
+例如，为了证明不存在 64 位整数溢出，\verb`fibo_impl` 依赖于 Fibonacci 序列的单调性，这需要归纳证明，而 SMT 求解器无法自动生成。
+相反，程序员以递归 \verb`proof` 函数的形式提供归纳证明（例如 \verb`lemma_fibo_is_monotonic`）。
+程序员还可以添加显式断言\clref{clnum:fibo:fibo-impl-assert}，这些断言作为对 SMT 求解器的提示。
+这种由程序员提供引理和提示、基于 SMT 的验证风格类似于其他验证系统，如 Boogie~\cite{boogie}、Dafny 和 \fstar{}。
+
+为了提高验证性能，\verus 力求保持验证条件编码的轻量性，使得规约的 SMT 编码不会比用 \verus 代码编写的原始规约大很多。特别是，对 \verb`spec` 函数的调用会被直接翻译为对 SMT 函数的调用，不产生额外开销。因此，\verus \verb`spec` 函数是全函数，没有前置条件和后置条件。这种设计类似于 Boogie，但不同于 Dafny 和 \fstar{}。
+
+这种设计选择有一个缺点，因为前置条件失败可以为开发者提供早期反馈，从而发现规约函数中的错误以及这些函数使用方式中的错误。为了恢复这种反馈，\verus 引入了 \verb`recommends` 子句：用于 \verb`spec` 函数的软前置条件，Verus 仅在出现验证错误时才会考虑这些前置条件。此时，它会针对失败上下文中提及的 \verb`spec` 函数的软前置条件执行单独检查，并将失败作为警告报告给开发者。
+
+递归的 \verb`spec` 函数和递归的 \verb`proof` 函数仅当它们对所有输入都终止时才是合法的（否则，它们可能编码不健全的循环推理）。\verus 要求所有此类函数都包含一个 \verb`decreases` 子句~\clref{clnum:fibo:fibo-decreases}~\clref{clnum:fibo:decreases-clause}，并且每次递归调用都必须使该子句中的表达式递减。第 $n$\textsuperscript{ 个} Fibonacci 数~\clref{clnum:fibo:fibo-decreases} 在 \autoref{listing:fibonacci} 中的递归定义是合法的，因为两次递归调用都使表达式 \verb`n` 递减。（\verus 还对递归类型定义施加正性限制以防止不终止，如 \autoref{sec:formalization} 所讨论。）SMT 求解器可能需要展开递归 \verb`spec` 函数的定义。与 Dafny 和 \fstar 一样，\verus 使用整数“fuel”来控制展开次数。\verb`reveal_with_fuel`~\clref{clnum:fibo:reveal} 函数控制 fuel 级别。
+
+\begin{figure}
+  \centering
+  \small
+  \begin{tabular}{r|l|l|l}
+    \hline
+    ~ & specification mode & proof mode & executable mode \\ \hline
+    compiled or ghost & ghost & ghost & compiled \\
+    code style & purely functional & mutation allowed & mutation allowed \\
+    linearity \& borrowing checking & not checked & checked & checked \\
+    can call specification functions & yes & yes & yes \\
+    can call proof functions & no & yes & yes \\
+    can call executable functions & no & no & yes \\
+    % body visibility & may be visible & never visible & never visible \\
+    % body & body optional & body mandatory & body mandatory \\
+    determinism & deterministic & nondeterministic & nondeterministic \\
+    termination & must terminate & must terminate & nontermination ok \\
+    preconditions/postconditions & none & requires/ensures & requires/ensures \\
+    \hline
+  \end{tabular}
+  \caption{Summary of \verus' modes and their properties.}
+  \label{fig:modes}
+\end{figure}
+
+\subsection{线性、借用、规约变量与证明变量} \label{sec:design:linearity}
+
+Rust 类型默认是线性的：除非某个类型实现了 Rust 的 \verb`Copy` trait，否则该类型的值只能从一个变量移动到另一个变量，而不能被复制。例如，Rust 中用于向量的 \verb`Vec<T>` 类型就是线性的。以下代码在 Rust 中是非法的，因为它试图复制一个 \verb`Vec<u64>` 值，并在一个二元组中返回该值的两个副本：
+
+\begin{lstlisting}[language=Verus]
+#[exec] fn f(v: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
+    let v1 = v;
+    let v2 = v; // illegal, tries to duplicate v
+    (v1, v2)
+}
+\end{lstlisting}
+
+另一方面，只要引用的作用域受到限制，Rust 代码就可以复制对值的不可变引用。
+在 Rust 术语中，类型为 \verb`&T` 的引用会暂时{\it 借用}一个类型为 \verb`T` 的所有权值。
+在借用期间，类型为 \verb`T` 的原始所有权值不可访问。
+当引用离开作用域时，原始所有权值重新变为可访问。
+Rust 代码还可以借用类型为 \verb`&mut T` 的可变引用；与不可变引用不同，可变引用不能被复制。
+Rust 强制保证一个值不能同时被不可变借用和可变借用。
+
+Rust 包含一个复杂的“借用检查器”，用于检查线性性与借用。与 Creusot~\cite{denis:hal-03737878} 类似，\verus 信任 Rust 借用检查器的结果，并且不会尝试在 SMT 求解器中重新检查这些结果，因为这样做只会拖慢 SMT 求解。因此，\verus 可以在其 SMT 编码中依赖借用的性质。例如，\verus 将不可变借用的引用 \verb`&T` 和所有权堆指针（\verb`Box<T>`、\verb`Rc<T>` 和 \verb`Arc<T>`）简单地编码为类型 \verb`T` 的值，而不是指向位置的指针。
+
+\verus 规约与普通 Rust 代码不同，不检查线性性和借用；规约可以自由复制任何类型的任何值。这使得规约可以自由地讨论线性值，例如可能在前置条件或后置条件中多次提及同一个线性变量。\verus 代码还可以将线性变量的非线性副本存储在 {\it spec 变量} 中，这些变量通过属性 \verb`#[spec]` 声明：
+
+\begin{lstlisting}[language=Verus]
+#[exec] fn f(v: Vec<u64>) {
+    #[spec] let v1 = v; // copies v into spec variable v1
+    #[spec] let v2 = v; // copies v into spec variable v2
+    assert(v1.len() == v2.len());
+}
+\end{lstlisting}
+
+规约变量类似于 Dafny 中的幽灵变量或 \fstar 中的擦除值。
+然而，\verus 还支持 {\it 证明变量}，其声明为 \verb`#[proof]`，
+这些在 Dafny 或 \fstar 中没有对应物。
+证明变量介于 \verb`exec` 变量和 \verb`spec` 变量之间：
+与 \verb`spec` 变量一样，它们也是幽灵变量，且不会被编译为机器码，
+但像 \verb`exec` 变量一样，它们会接受线性性检查。
+默认情况下，\verb`exec` 函数中的变量是 \verb`exec`，
+而 \verb`proof` 函数中的变量是 \verb`spec`，除非声明为 \verb`#[proof]`。
+规约函数只能使用 \verb`spec` 变量，不能使用 \verb`proof` 变量或 \verb`exec` 变量。
+
+由于 \verb`proof` 变量既是线性的又是幽灵的，它们可以表示执行操作的抽象线性权限，而操作可以产生和消耗这些线性权限。下一节描述 \verus 如何利用这一特性来验证安全的底层指针操作，而在普通 Rust 中这类操作需要 unsafe 代码。（事实上，\verus 并不支持对带有 Rust 的 \verb`unsafe` 关键字标记的代码进行验证；相反，其目标是基于线性幽灵权限和基于 SMT 的验证，为不安全的 Rust 特性提供安全的替代方案。）
+
+
+
+

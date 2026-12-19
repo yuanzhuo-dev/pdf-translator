@@ -1,0 +1,89 @@
+\subsection{已验证示例：记忆化函数调用} \label{sec:memoize}
+
+\begin{figure}
+
+\noindent\begin{minipage}{.5\textwidth}
+
+\begin{lstlisting}[language=Verus,style=VerusLineNos]
+#[spec] fn expected_result() -> u64 { /* ... */ }
+
+#[exec] fn computation() -> u64 {
+    ensures(|res: u64| res == expected_result()); %*\lclnum\label{clnum:comp:post}*
+    /* ... */
+}
+
+#[spec] fn cell_value_inv(v: Option<u64>) -> bool {
+    equal(v, Option::Some(expected_result()))
+    || equal(v, Option::None) %*\lclnum\label{clnum:memo:cell-value-inv}*
+}
+
+#[spec] fn cell_is_valid(
+        cell: InvCell<Option<u64>>) -> bool {
+    cell.wf()
+    && forall(|v| (#[trigger] cell.inv(v) ==
+        cell_value_inv(v)))
+}
+
+#[exec] fn init_cell() -> InvCell<Option<u64>> {
+    ensures(|c| cell_is_valid(c));
+    InvCell::new(Option::None,
+        |v: Option<u64>| cell_value_inv(v)) %*\lclnum\label{clnum:memo:init}*
+}
+\end{lstlisting}
+\end{minipage}\hfill
+\noindent\begin{minipage}{.5\textwidth}
+
+\begin{lstlisting}[language=Verus,style=VerusLineNos]
+#[exec] fn memoized_computation(
+        cell: &InvCell<Option<u64>>) -> u64 {
+    requires(cell_is_valid(*cell));
+    ensures(|res: u64| res == expected_result());
+
+    match cell.get() {
+        Option::Some(res) => res, %*\lclnum\label{clnum:memo:case-none}*
+        Option::None => {
+            let res = computation();
+            cell.replace(Option::Some(res));
+            res %*\lclnum\label{clnum:memo:case-some}*
+        }
+    }
+}
+
+struct Client<'a> {
+    cell: &'a InvCell<Option<u64>>,
+}
+
+fn main() {
+    let c = init_cell();
+    let client1 = Client { cell: &c };
+    let client2 = Client { cell: &c };
+    let x = memoized_computation(&client1.cell);
+    let y = memoized_computation(&client2.cell);
+    assert(x == y);
+}
+\end{lstlisting}
+\end{minipage}
+
+    \caption{
+        \label{fig:memoize}
+        Memoization example built on top of \texttt{InvCell}. %We take as given some (spec) value \texttt{expected\_result()} and
+        %some (exec) code \texttt{computation()} that returns \texttt{expected\_result()}.
+        %We then produce a function \texttt{memoized\_computation(cell)} which also returns
+        %\texttt{expected\_result()}.
+    }
+\end{figure}
+
+\emph{记忆化}是一种优化技术：用户通过存储首次调用时的计算结果来节省时间；在后续调用时，则使用存储的值。这里，我们展示如何对函数调用 \texttt{computation()} 进行记忆化。
+在 \autoref{fig:memoize} 中，为简单起见，我们使用一个接受 0 个参数的函数，因此只有一个值需要记忆化；在我们的补充材料~\cite{verussupplementary}中，我们提供了一个稍微复杂的示例，对单参数函数 \texttt{computation(i)} 进行记忆化。
+
+为了设置问题，我们假设 \verb`computation()` 具有后置条件 ~\lclref{clnum:comp:post}，确保其结果等于某个期望的（spec 模式）值 \verb`expected_result()`。（这与之前 \verb`fibo_impl` 和 \verb`fibo` 的设置类似。）目标是构造一个同样返回 \verb`expected_result()` 的函数 \verb`memoized_computation`。为了让问题保持有趣，我们还坚持要求能够将“结果存储”在可能众多的客户端之间共享。因此，我们需要使用共享引用类型 \verb`&`；然而，某次更新调用可能需要更新结果存储，这要求可变性。因此，我们需要使用某种形式的内部可变性。
+
+在我们的方法中，我们使用一个 \verb`InvCell`，并对单元所持有的数据施加一个简单的不变量。
+在初始化单元~\lclref{clnum:memo:init}时，我们将数据不变量指定为关于内部值的（规约模式）布尔谓词；
+这里，我们将其设置为函数 \verb`cell_value_inv`，该函数定义于 \lclref{clnum:memo:cell-value-inv}。
+由此得到的单元性质如 \verb`cell_is_valid` 所示。
+该定义表明，该值有效当且仅当存储值是 \verb`None`（尚未计算），或者包含正确答案。
+
+为了实现 \verb`memoized_computation`，我们首先从单元中读取；如果得到的值为 \verb`Some`，那么我们立即返回该值~\lclref{clnum:memo:case-none}（因为我们可以假定它满足我们刚刚指定的不变量）。否则，我们执行计算，将其存储到该单元中，并返回该值~\lclref{clnum:memo:case-some}。
+
+最后，在 \verb`main` 中，我们展示可以创建多个“客户端”，它们共享对该单元的引用，并用它们来调用 \verb`memoized_computation`。

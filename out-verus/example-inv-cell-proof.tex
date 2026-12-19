@@ -1,0 +1,44 @@
+\subsection{不变量原语与 \texttt{InvCell} 验证} \label{sec:invcell}
+
+正如 Rust 的标准库通过 \verb`UnsafeCell` 实现 \verb`Cell` 一样，
+在 \verus 中，我们可以通过我们的
+\verb`UnsafeCell` 等价物 \verb`PCell` 来实现并验证 \verb`InvCell`。
+不过，要做到这一点，我们首先需要引入我们的 \emph{不变量原语}。
+
+为了了解这些的用途，考虑当我们尝试使用 \verb`UnsafeCell<T>` 实现 \verb`InvCell<T>` 时会发生什么。
+从 API 中，我们知道即使我们只能访问共享引用 \verb`&InvCell<T>`，也需要能够写入，
+但写入底层的 \verb`UnsafeCell<T>` 需要对 \verb`PermData<T>` 对象的独占所有权。
+
+我们再次遇到了试图获得共享资源独占所有权的问题。然而，我们已经将问题下推了一层——推到了 \emph{ghost} 层，\verus 正是在这里引入了其可信不变量原语来摆脱这个问题。
+
+这两个原语称为 \verb`LocalInvariant<G>` 和
+\verb`AtomicInvariant<G>`。\footnote{这两种类型还带有额外的类型参数，用于将不变量指定为关于 \texttt{G} 的布尔谓词。}
+每一种都允许用户存储一个（幽灵）对象 \verb`G`；每一种都允许用户执行
+一种称为 \emph{打开不变量} 的幽灵操作，在此过程中，他们获得对 \verb`G` 的临时独占
+所有权。例如，这段代码片段展示了 \verb`InvCell<T>::replace` 的实现如何
+临时获得对 \verb`PermData<T>` 对象的访问：
+
+\begin{lstlisting}[language=Verus,style=VerusLineNos]
+impl InvCell<T> {
+    pub fn replace(&self, val: T) -> T {
+        requires(self.wf() && self.inv(val));
+        ensures(|old_val| self.inv(old_val));
+
+        let r;
+
+        // Opens the invariant `&self.perm_inv` which has type `LocalInvariant<PermData<T>>`.
+        // Opening the invariant is a ghost operation, and it binds to the ghost variable `perm`.
+        open_local_invariant!(&self.perm_inv => perm => {
+            // The code inside, however, is executable. This is where we actually perform
+            // the write, using ownership of the ghost `perm` object, of type `PermData<T>`.
+            r = self.pcell.replace(&mut perm, val);
+        });
+
+        r // Return the old value.
+    }
+}
+\end{lstlisting}
+
+这两个原语之间的区别在于，\verb`LocalInvariant<G>` 被限制为只能在单个线程上使用：它没有实现 \verb`Send` 或 \verb`Sync`，而这两个 trait 是 Rust 用来标记线程安全的。\verb`AtomicInvariant<G>` 是线程安全的，并且确实实现了这些 trait：不过，这附带了一个额外要求，即不变量只能为原子操作而打开。由于 \verb`InvCell`（就像 Rust 的 \verb`Cell`）是用于单线程的，我们在这里使用 \verb`LocalInvariant<V>`。
+
+读者可能想知道，如果我们尝试嵌套调用打开不变量的操作 \verb`open_local_invariant`，会发生什么。如果能够两次打开同一个 \verb`LocalInvariant<G>` 对象并获得对 `T` 的双重所有权，那肯定是不健全的。事实上，\verus 通过跟踪在给定时间哪些不变量处于“打开”状态，生成额外的验证条件来禁止此类情况。这些验证条件被设计得很轻量，并且对于不使用低级不变量 API 的情形，它们不会对我们的 SMT 生成产生影响。
