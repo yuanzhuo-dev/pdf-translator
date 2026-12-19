@@ -9,20 +9,28 @@ from pathlib import Path
 from .models import Document
 from .protect import escape_latex
 
+# Microsoft YaHei is preferred for both main and sans CJK text; fall back to
+# Noto/Source Han automatically when YaHei is not installed (e.g. on Linux).
 _PREFERRED_SERIF = [
-    "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "SimSun", "STSong",
+    "Microsoft YaHei", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "SimSun", "STSong",
 ]
 _PREFERRED_SANS = [
-    "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", "SimHei",
+    "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "SimHei",
 ]
 
-DEFAULT_TEMPLATE = r"""\documentclass[11pt]{article}
+# CJK glyphs look larger than Latin at the same point size; scale them down.
+CJK_SCALE = 0.92
+# Slightly increased line spacing (scaled CJK glyphs otherwise sit too tight).
+LINE_SPREAD = 1.15
+
+DEFAULT_TEMPLATE = r"""\documentclass[10pt]{article}
 \usepackage[a4paper,margin=2.2cm]{geometry}
 \usepackage{graphicx}
 \usepackage{xeCJK}
-\setCJKmainfont{%%CJK_MAIN_FONT%%}
-\setCJKsansfont{%%CJK_SANS_FONT%%}
-\setCJKmonofont{%%CJK_SANS_FONT%%}
+\setCJKmainfont[Scale=0.92]{%%CJK_MAIN_FONT%%}
+\setCJKsansfont[Scale=0.92]{%%CJK_SANS_FONT%%}
+\setCJKmonofont[Scale=0.92]{%%CJK_SANS_FONT%%}
+\linespread{1.15}
 \begin{document}
 \title{%%TITLE%%}
 \author{%%AUTHORS%%}

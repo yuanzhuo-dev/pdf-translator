@@ -383,8 +383,16 @@ def translate_tex_document(
     return pre + translate_tex_body(body, translator, system_prompt) + post
 
 
-def inject_cjk(text: str, serif_font: str, sans_font: str) -> str:
-    """Add xeCJK setup (once) before \\begin{document}; drop inputenc/fontenc."""
+def inject_cjk(
+    text: str,
+    serif_font: str,
+    sans_font: str,
+    cjk_scale: float = 0.92,
+    line_spread: float = 1.15,
+) -> str:
+    """Add xeCJK setup (once) before \\begin{document}; drop inputenc/fontenc.
+    CJK glyphs are scaled down slightly (Scale) since they look larger than
+    Latin glyphs at the same point size."""
     text = re.sub(
         r"(?m)^([ \t]*)\\usepackage(?:\[[^\]]*\])?\{(?:inputenc|fontenc)\}[^\n]*$",
         r"\1% (disabled for XeLaTeX by pdf-translator)",
@@ -395,9 +403,16 @@ def inject_cjk(text: str, serif_font: str, sans_font: str) -> str:
     block = (
         "\n% --- CJK support added by pdf-translator ---\n"
         "\\usepackage{xeCJK}\n"
-        f"\\setCJKmainfont{{{serif_font}}}\n"
-        f"\\setCJKsansfont{{{sans_font}}}\n"
-        f"\\setCJKmonofont{{{sans_font}}}\n"
+        f"\\setCJKmainfont[Scale={cjk_scale}]{{{serif_font}}}\n"
+        f"\\setCJKsansfont[Scale={cjk_scale}]{{{sans_font}}}\n"
+        f"\\setCJKmonofont[Scale={cjk_scale}]{{{sans_font}}}\n"
+        f"\\linespread{{{line_spread}}}\n"
+        # acmart raises a ClassError at \\end{document} if \\baselinestretch
+        # differs from the value it saved at class-load time. Sync its saved
+        # copy (when present) so the requested line spread is accepted.
+        "% acmart: sync saved \\baselinestretch after \\linespread\n"
+        "\\makeatletter\\@ifundefined{ACM@origbaselinestretch}{}{"
+        "\\let\\ACM@origbaselinestretch\\baselinestretch}\\makeatother\n"
     )
     idx = text.find("\\begin{document}")
     if idx == -1:

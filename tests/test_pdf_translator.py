@@ -5,7 +5,7 @@ from pathlib import Path
 from pdf_translator.glossary import load_glossary
 from pdf_translator.protect import escape_latex, unmask
 from pdf_translator.render import render_document
-from pdf_translator.tex_source import translate_tex_document
+from pdf_translator.tex_source import inject_cjk, translate_tex_document
 from pdf_translator.translate import EchoTranslator, TranslationError, translate_plain_text
 
 
@@ -99,6 +99,22 @@ class TestTexSource(unittest.TestCase):
 
         with self.assertRaises(TranslationError):
             translate_tex_document(self.SAMPLE, Dropper(), "sys")
+
+
+class TestCjkFonts(unittest.TestCase):
+    def test_yahei_preferred_and_scaled(self):
+        from pdf_translator.render import _PREFERRED_SANS, _PREFERRED_SERIF
+
+        self.assertEqual(_PREFERRED_SERIF[0], "Microsoft YaHei")
+        self.assertEqual(_PREFERRED_SANS[0], "Microsoft YaHei")
+        out = inject_cjk(
+            "\\begin{document}\n", "Microsoft YaHei", "Microsoft YaHei"
+        )
+        self.assertIn(r"\setCJKmainfont[Scale=0.92]{Microsoft YaHei}", out)
+        self.assertIn(r"\setCJKsansfont[Scale=0.92]{Microsoft YaHei}", out)
+        self.assertIn(r"\linespread{1.15}", out)
+        # acmart compatibility: its saved \baselinestretch copy is synced
+        self.assertIn(r"\ACM@origbaselinestretch\baselinestretch", out)
 
 
 class TestGlossary(unittest.TestCase):

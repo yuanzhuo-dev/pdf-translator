@@ -17,7 +17,8 @@ Two input modes:
 - Python 3.10+ and `pip install -r requirements.txt` (PyMuPDF)
 - A LaTeX engine: [Tectonic](https://tectonic-typesetting.github.io/en-US/)
   (single binary) or TeX Live with XeLaTeX
-- A CJK font visible to fontconfig, e.g. Noto Serif/Sans CJK SC
+- A CJK font visible to fontconfig — Microsoft YaHei （微软雅黑） is preferred;
+  falls back to Noto Serif/Sans CJK SC etc. when YaHei is not installed
 - An LLM API key for real translation (see below)
 
 ## Usage
@@ -43,7 +44,7 @@ not to export them.
 
 ```bash
 # A. From arXiv (downloads the LaTeX source automatically) — preferred
-python -m pdf_translator --arxiv-id 2303.05491 --output-dir out-verus
+python -m pdf_translator --arxiv-id 2610.08808 --output-dir out-verus
 
 # B. From a local LaTeX source directory or .tar.gz tarball
 python -m pdf_translator --tex-source src-folder/arXiv-2303.05491v2.tar.gz --output-dir out-verus
@@ -91,8 +92,10 @@ bundle (subsequent compiles reuse the cache).
 - Compilation fails — the error tail is printed; rerun the engine manually
   in the output directory (e.g. `tectonic paper.tex`) for full logs.
 - Missing CJK glyphs — check `fc-list :lang=zh`; a CJK font such as
-  Noto Serif/Sans CJK SC must be visible to fontconfig. The tool picks
-  serif/sans fonts automatically from a preferred list.
+  Microsoft YaHei or Noto Serif/Sans CJK SC must be visible to fontconfig.
+  The tool picks fonts automatically from a preferred list (Microsoft YaHei
+  first), renders CJK glyphs at 92% scale (they look larger than Latin text
+  at the same point size), and uses a 1.15 line spread for readability.
 - `no API key` — set `LLM_API_KEY` (see above) or pass `--translator echo`.
 
 Templates use `%%TITLE%%`, `%%AUTHORS%%`, `%%ABSTRACT%%`, `%%BODY%%`,
